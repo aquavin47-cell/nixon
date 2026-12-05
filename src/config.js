@@ -47,6 +47,13 @@ export function loadConfig() {
     const n = parseFloat(process.env.NIXON_SIZE_LARGE_SOL);
     if (Number.isFinite(n) && n > 0) cfg.size.large_sol = n;
   }
+  if (process.env.NIXON_MINIAPP_PORT) {
+    const n = parseInt(process.env.NIXON_MINIAPP_PORT, 10);
+    if (Number.isFinite(n) && n > 0) {
+      cfg.miniapp = cfg.miniapp || {};
+      cfg.miniapp.port = n;
+    }
+  }
   return cfg;
 }
 

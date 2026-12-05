@@ -40,3 +40,25 @@ export class Logger {
     }
   }
 }
+
+// Baca semua baris trades.jsonl (dipakai Mini App). Baris rusak dilewati.
+// Format log TIDAK diubah — fungsi ini hanya membaca.
+export function readTrades(dataDir) {
+  try {
+    const p = join(dataDir, 'trades.jsonl');
+    if (!existsSync(p)) return [];
+    return readFileSync(p, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}

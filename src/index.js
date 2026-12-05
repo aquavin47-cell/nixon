@@ -34,6 +34,7 @@ import { RiskManager } from './risk.js';
 import { Logger } from './logger.js';
 import { TelegramNotifier } from './notify.js';
 import { createMockFeed, DEMO_EXPECTED, DEMO_EXPECTED_SIZE, DEMO_EXPECTED_HOLD_MIN_MS } from './mock.js';
+import { startMiniApp } from './miniapp/server.js';
 import { join } from 'node:path';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -53,6 +54,7 @@ let shuttingDown = false;
 const positions = new Map(); // mint -> position
 const entryCounts = new Map(); // mint -> jumlah entry (re-entry, maks 9x)
 let stats = { wins: 0, losses: 0 };
+const startedAtMs = Date.now();
 let lastFeedErrorNotifyAt = 0;
 
 function fmtSol(n) {
@@ -205,6 +207,58 @@ function saveState() {
     risk: risk.snapshot(),
     stats,
   });
+}
+
+// Status bot + posisi terbuka untuk Mini App (/api/state). Harga/MC saat ini
+// dari candle terakhir di registry (null bila belum ada candle). Tidak ada
+// secret di objek ini (posisi tidak membawa key/token).
+function getState() {
+  const nowMs = Date.now();
+  const solUsd = feed.solUsd || cfg.data.sol_usd_fallback;
+  const positionsOut = [...positions.values()].map((p) => {
+    const reg = feed.registry.get(p.mint);
+    const last = reg?.candles?.[reg.candles.length - 1];
+    const curPrice = last ? last.c : null;
+    const curMcUsd = curPrice != null ? curPrice * 1e9 : null;
+    const curValSol = curPrice != null && p.tokens ? (p.tokens * curPrice) / solUsd : null;
+    const pnlSol = curValSol != null ? curValSol - p.entrySol : null;
+    const pnlPct = curPrice != null ? positionReturnPct(p.entryPriceUsd, curPrice) : null;
+    const limitMs = (p.extended ? cfg.exit.runner_time_stop_s : cfg.exit.time_stop_s) * 1000;
+    const holdMs = nowMs - p.openedAtMs;
+    return {
+      ...p,
+      currentPriceUsd: curPrice,
+      currentMcUsd: curMcUsd,
+      pnlSol,
+      pnlPct,
+      holdMs,
+      timeStopMs: limitMs,
+      remainingMs: Math.max(0, limitMs - holdMs),
+    };
+  });
+  return {
+    mode: MODE(),
+    dryRun: cfg.DRY_RUN,
+    uptimeSec: Math.floor((nowMs - startedAtMs) / 1000),
+    capitalSol: risk.capitalSol,
+    startCapitalSol: risk.startCapitalSol,
+    peakCapitalSol: risk.peakCapitalSol,
+    pnlTodaySol: risk.pnlTodaySol,
+    tradesToday: risk.tradesToday,
+    dayKey: risk.dayKey,
+    wins: stats.wins,
+    losses: stats.losses,
+    positions: positionsOut,
+    solUsd,
+    config: {
+      trigger: cfg.trigger,
+      size: cfg.size,
+      exit: cfg.exit,
+      risk: cfg.risk,
+      filter: cfg.filter,
+      reentry: cfg.reentry,
+    },
+  };
 }
 
 async function maybeDailySummary() {
@@ -391,10 +445,14 @@ async function main() {
     });
   }
 
+  let miniServer = null;
   const onStop = async (sig) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n[nixon] ${sig} — shutdown...`);
+    if (miniServer) {
+      try { miniServer.close(); } catch { /* abaikan */ }
+    }
     if (cfg.DRY_RUN) {
       for (const pos of [...positions.values()]) {
         const reg = feed.registry.get(pos.mint);
@@ -415,6 +473,18 @@ async function main() {
   };
   process.on('SIGINT', () => onStop('SIGINT'));
   process.on('SIGTERM', () => onStop('SIGTERM'));
+
+  // Mini App dashboard (port 8788 default). Bila gagal bind, server.js hanya
+  // log warning — bot tetap jalan tanpa dashboard.
+  const miniCfg = cfg.miniapp || {};
+  if (miniCfg.enabled !== false) {
+    const port = Number(process.env.NIXON_MINIAPP_PORT) || miniCfg.port || 8788;
+    try {
+      miniServer = startMiniApp(getState, port, () => onStop('MINIAPP'));
+    } catch (e) {
+      console.warn(`[miniapp] gagal start: ${e.message} — bot tetap jalan tanpa dashboard.`);
+    }
+  }
 
   await runLive();
 }

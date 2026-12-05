@@ -1,0 +1,135 @@
+// nixon/test/miniapp.test.js — check endpoint dashboard: /,
+// /api/state, /api/trades, POST /api/stop + background embed. Dijalankan: npm test
+// (node test/miniapp.test.js). Tanpa framework, tanpa network eksternal —
+// server jalan di port ephemeral (0) dengan getState stub + trades.jsonl nyata.
+import assert from 'node:assert/strict';
+import { startMiniApp } from '../src/miniapp/server.js';
+
+let n = 0;
+function check(name, fn) {
+  n += 1;
+  fn();
+  console.log(`  ok ${n}. ${name}`);
+}
+
+const nowMs = Date.now();
+let stopCalled = false;
+const stubState = () => ({
+  mode: 'paper',
+  dryRun: true,
+  uptimeSec: 123,
+  capitalSol: 1.0385,
+  startCapitalSol: 1,
+  peakCapitalSol: 1.0412,
+  pnlTodaySol: 0.0385,
+  tradesToday: 11,
+  dayKey: '2026-12-06',
+  wins: 3,
+  losses: 8,
+  positions: [
+    {
+      symbol: 'TEST',
+      mint: 'TEST11111111111111111111111111111111111pump',
+      venue: 'pumpswap',
+      entryPriceUsd: 0.00002,
+      entrySol: 0.2,
+      tokens: 10000,
+      openedAtMs: nowMs - 30_000,
+      entryNo: 2,
+      tier: 'large',
+      extended: false,
+      currentPriceUsd: 0.000021,
+      currentMcUsd: 21000,
+      pnlSol: 0.01,
+      pnlPct: 5,
+      holdMs: 30_000,
+      timeStopMs: 60_000,
+      remainingMs: 30_000,
+    },
+  ],
+  solUsd: 65,
+  config: {
+    trigger: { rise_pct_5m: 20 },
+    size: { default_sol: 0.1, large_sol: 0.2, large_1h_rise_pct: 40 },
+    exit: { time_stop_s: 60, runner_time_stop_s: 600, runner_min_pnl_pct: 15, fast_exit_pct: 40, fast_exit_window_s: 30 },
+    risk: { max_open_positions: 3 },
+    filter: { mc_pump_min_usd: 5500, mc_pump_max_usd: 48000, min_age_hours: 0.25 },
+    reentry: { max_entries_per_mint: 9 },
+  },
+});
+
+const server = startMiniApp(stubState, 0, () => { stopCalled = true; });
+await new Promise((r) => server.on('listening', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+try {
+  // 1. Halaman utama: HTML + background + overlay.
+  const page = await (await fetch(base + '/')).text();
+  check('GET / mengembalikan HTML dashboard', () => {
+    assert.match(page, /nixon/);
+    assert.match(page, /Posisi Terbuka/);
+    assert.match(page, /Riwayat Trade/);
+    assert.match(page, /Statistik/);
+    assert.match(page, /Stop Bot/);
+  });
+  check('HTML memakai background + overlay', () => {
+    assert.match(page, /data:image\/jpeg;base64,/);
+    assert.match(page, /overlay/);
+    const m = page.match(/data:image\/jpeg;base64,([A-Za-z0-9+/=]+)/);
+    assert.ok(m && m[1].length > 10_000, 'background base64 terlalu pendek');
+    const buf = Buffer.from(m[1], 'base64');
+    assert.equal(buf[0], 0xff);
+    assert.equal(buf[1], 0xd8);
+  });
+
+  // 2. Route /bg.jpg sudah tidak ada (gambar di-embed sebagai data URI di HTML).
+  const imgRes = await fetch(base + '/bg.jpg');
+  check('GET /bg.jpg mengembalikan 404', async () => {
+    assert.equal(imgRes.status, 404);
+  });
+
+  // 3. /api/state: gabungan status bot + statistik dari trades.jsonl.
+  const st = await (await fetch(base + '/api/state')).json();
+  check('/api/state JSON valid + posisi terbuka', () => {
+    assert.equal(st.mode, 'paper');
+    assert.equal(st.dryRun, true);
+    assert.equal(st.capitalSol, 1.0385);
+    assert.equal(st.positions.length, 1);
+    assert.equal(st.positions[0].symbol, 'TEST');
+    assert.equal(st.positions[0].tier, 'large');
+    assert.ok(st.stats && typeof st.stats.totalClosed === 'number');
+    assert.ok(st.stats.byVenue && st.stats.byTier && st.stats.byEntryNo);
+  });
+
+  // 4. /api/trades: riwayat dari trades.jsonl (terbaru dulu, maks 100).
+  const tr = await (await fetch(base + '/api/trades')).json();
+  check('/api/trades JSON valid + kartu trade', () => {
+    assert.ok(Array.isArray(tr.trades));
+    assert.ok(tr.trades.length <= 100);
+    for (const t of tr.trades) {
+      assert.ok(t.symbol, 'trade tanpa symbol');
+      assert.ok('pnlSol' in t, 'trade tanpa pnlSol');
+      assert.ok('entryAt' in t && 'closeAt' in t, 'trade tanpa waktu entry/close');
+    }
+    if (tr.trades.length > 1) {
+      assert.ok(new Date(tr.trades[0].closeAt) >= new Date(tr.trades[1].closeAt), 'trade tidak terbaru-dulu');
+    }
+  });
+
+  // 5. POST /api/stop memanggil onStop.
+  const stopRes = await fetch(base + '/api/stop', { method: 'POST' });
+  const stopJson = await stopRes.json();
+  check('POST /api/stop ok + onStop dipanggil', () => {
+    assert.equal(stopRes.status, 200);
+    assert.equal(stopJson.ok, true);
+    assert.equal(stopCalled, true);
+  });
+
+  // 6. Route tak dikenal -> 404.
+  const nf = await fetch(base + '/api/tidak-ada');
+  check('route tak dikenal 404', () => assert.equal(nf.status, 404));
+
+  console.log(`miniapp test: ${n} check lolos`);
+} finally {
+  server.close();
+}

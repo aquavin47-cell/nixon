@@ -22,7 +22,7 @@ Proyek ini **terpisah** dari bot lain. Play ini dua venue; live v1 hanya PumpSwa
 npm install
 npm start          # DRY_RUN (paper) — default
 npm run demo       # smoke test skenario mock (tanpa network)
-npm test           # unit check pemicu + exit + RPC + demo
+npm test           # unit check pemicu + exit + RPC + Mini App + demo
 ```
 
 Konfigurasi: edit `config.json` (semua parameter di sana). `DRY_RUN` default `true` (paper).
@@ -46,6 +46,23 @@ Konfigurasi: edit `config.json` (semua parameter di sana). `DRY_RUN` default `tr
 | YOUNG | ditolak filter (umur 10 mnt) |
 | BIGMC | ditolak filter (token pump MC $60.000) |
 | SMALLPUMP | tidak entry (naik 5m cuma +10%) |
+
+## Mini App (dashboard pantau trade)
+
+Dashboard web buat memantau trade dari HP — ikut jalan bersama bot (port default **8788**, bisa diubah di `config.json` → `miniapp.port` atau env `NIXON_MINIAPP_PORT`).
+
+**Cara akses:** buka di browser HP `http://<IP-VPS>:8788` (IP VPS dari `curl ifconfig.me` di VPS). Bila browser timeout padahal bot jalan, buka dulu port **8788** (inbound TCP) di firewall/security group cloud provider.
+
+**Isi dashboard** (auto-refresh tiap 5 detik, tanpa reload halaman):
+- Status: mode paper/live, modal paper, PnL hari ini + PnL total, Win/Lose, win rate, expectancy, trade tertutup, uptime
+- Posisi Terbuka: simbol, venue, waktu entry, MC entry, size + tier, harga/MC saat ini, PnL berjalan, lama hold + **hitung mundur time-stop** (60 dtk / 600 dtk runner)
+- Riwayat Trade (per kartu): Entry + Close (tanggal, jam, MC), hold + alasan exit (time_stop / fast_exit), PnL, size, tier, entry #n, venue — waktu Asia/Singapore
+- Statistik: PnL per venue (PumpSwap vs bonding curve), per tier (standar vs besar), per nomor entry (#1/#2/#3+)
+- Parameter (read-only) + tombol **Stop Bot** (merah, dengan konfirmasi — menutup posisi paper dulu lalu mematikan bot)
+
+**PERINGATAN KEAMANAN:** dashboard ini **tanpa login/auth** — siapa pun yang tahu IP:port bisa melihat trade dan menekan Stop. Jangan bagikan alamatnya dan jangan biarkan port 8788 terbuka permanen. Bila bot gagal bind port (mis. port sudah dipakai), bot tetap jalan — hanya dashboard yang tidak tampil (cek log `[miniapp]`).
+
+Background dashboard memakai gambar patung malaikat (dari user) dengan overlay gelap semi-transparan supaya teks tetap terbaca. Gambar itu di-embed sebagai data URI base64 di `src/miniapp/index.html` (sumbernya `public/bg.jpg`, file lokal saja — tidak ikut ke repo karena GitHub snapshot hanya menerima file teks).
 
 ## Data (tanpa API key)
 
@@ -116,11 +133,17 @@ nixon/
 │   ├── logger.js         # JSONL trades/events + state.json
 │   ├── notify.js         # Telegram (fallback console bila tak dikonfigurasi)
 │   ├── mock.js           # candle sintetis untuk demo (langkah 30 dtk)
-│   └── index.js          # loop utama + graceful shutdown + mode demo
+│   ├── miniapp/
+│   │   ├── server.js     # HTTP dashboard (port 8788) + API /api/state /api/trades /api/stop
+│   │   └── index.html    # satu halaman: status, posisi, riwayat, statistik, parameter, Stop
+│   └── index.js          # loop utama + graceful shutdown + mode demo + Mini App
+├── public/
+│   └── bg.jpg            # sumber gambar background (lokal saja, di-embed ke index.html)
 └── test/
     ├── trigger.test.js   # unit check momentum/tier/filter/config/live-guard/risk
     ├── exit.test.js      # unit check fast exit/time-stop/runner/re-entry/paper
-    └── rpc.test.js       # unit check resolveRpcUrls + rotasi RPC (endpoint mati)
+    ├── rpc.test.js       # unit check resolveRpcUrls + rotasi RPC (endpoint mati)
+    └── miniapp.test.js   # check endpoint dashboard (/, /api/state, /api/trades, /api/stop) + background embed
 ```
 
 Log & data: `data/trades.jsonl`, `data/events.jsonl`, `data/state.json` (di-ignore git).
