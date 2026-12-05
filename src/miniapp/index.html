@@ -63,11 +63,13 @@
 <div class="overlay"></div>
 <div class="wrap">
   <h1>nixon</h1>
-  <div class="sub"><span id="modeBadge"></span> &nbsp;<span id="uptime">-</span> &nbsp;·&nbsp; <span id="solPrice">-</span></div>
+  <div class="sub"><span id="modeBadge"></span> &nbsp;·&nbsp; <span id="solPrice">-</span></div>
 
   <div class="card">
     <h2>Status</h2>
     <div class="row"><span>Mode</span><b id="modeText">-</b></div>
+    <div class="row"><span>Screening berikutnya</span><b id="screenCount">-</b></div>
+    <div class="row"><span>Jam WIB</span><b id="wibClock">-</b></div>
     <div class="row"><span>Modal paper</span><b id="capital">-</b></div>
     <div class="row"><span>PnL hari ini</span><b id="pnlToday">-</b></div>
     <div class="row"><span>PnL total</span><b id="pnlTotal">-</b></div>
@@ -105,7 +107,15 @@
 let S = null;
 let T = null;
 let lastPos = [];
-const dtf = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Singapore', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23' });
+const dtf = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23' });
+const wibClockFmt = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23' });
+let nextScreenAtMs = null;
+function fmtCountdown(ms) {
+  if (ms == null || ms < 0) return '-';
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
 function fmtTime(iso) {
   if (!iso) return '-';
   const p = {};
@@ -137,7 +147,9 @@ function renderStatus() {
   document.getElementById('modeBadge').innerHTML =
     `<span class="badge ${S.dryRun ? 'dry' : 'live'}">${S.dryRun ? 'DRY RUN (paper)' : 'LIVE'}</span>`;
   document.getElementById('modeText').textContent = S.mode + (S.dryRun ? ' (paper)' : ' (live)');
-  document.getElementById('uptime').textContent = 'uptime ' + fmtDur((S.uptimeSec || 0) * 1000);
+  nextScreenAtMs = S.nextScreenAtMs || null;
+  document.getElementById('screenCount').textContent = nextScreenAtMs ? fmtCountdown(nextScreenAtMs - Date.now()) : '-';
+  document.getElementById('wibClock').textContent = wibClockFmt.format(new Date()) + ' WIB';
   document.getElementById('solPrice').textContent = S.solUsd ? 'SOL $' + Number(S.solUsd).toFixed(2) : '';
   document.getElementById('capital').textContent = Number(S.capitalSol || 0).toFixed(4) + ' SOL (awal ' + Number(S.startCapitalSol || 0).toFixed(2) + ')';
   const pt = document.getElementById('pnlToday');
@@ -173,6 +185,10 @@ function renderPositions() {
 }
 // Hitung mundur diperbarui tiap detik dari data terakhir (tanpa fetch baru).
 setInterval(() => {
+  const wibEl = document.getElementById('wibClock');
+  if (wibEl) wibEl.textContent = wibClockFmt.format(new Date()) + ' WIB';
+  const scEl = document.getElementById('screenCount');
+  if (scEl && nextScreenAtMs) scEl.textContent = fmtCountdown(nextScreenAtMs - Date.now());
   if (!lastPos.length) return;
   const nowMs = Date.now();
   document.querySelectorAll('#positions .countdown').forEach((node, i) => {

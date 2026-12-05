@@ -56,6 +56,7 @@ const entryCounts = new Map(); // mint -> jumlah entry (re-entry, maks 9x)
 let stats = { wins: 0, losses: 0 };
 const startedAtMs = Date.now();
 let lastFeedErrorNotifyAt = 0;
+let lastScreenAtMs = 0; // jam screening terakhir (dipakai Mini App: hitung mundur screening berikutnya)
 
 function fmtSol(n) {
   return `${n >= 0 ? '+' : ''}${Number(n).toFixed(4)} SOL`;
@@ -240,6 +241,8 @@ function getState() {
     mode: MODE(),
     dryRun: cfg.DRY_RUN,
     uptimeSec: Math.floor((nowMs - startedAtMs) / 1000),
+    screenIntervalMin: cfg.data.screen_interval_min,
+    nextScreenAtMs: lastScreenAtMs ? lastScreenAtMs + cfg.data.screen_interval_min * 60_000 : null,
     capitalSol: risk.capitalSol,
     startCapitalSol: risk.startCapitalSol,
     peakCapitalSol: risk.peakCapitalSol,
@@ -278,7 +281,6 @@ async function runLive() {
     console.log(`[nixon] LIVE wallet: ${broker.walletAddress}`);
     console.log('[nixon] PERINGATAN: live BELUM teruji — validasi dulu dengan jumlah kecil. Live hanya PumpSwap; entry bonding curve ditolak.');
   }
-  let lastScreenAt = 0;
   const screenEveryMs = cfg.data.screen_interval_min * 60_000;
   const pollMs = cfg.data.poll_interval_s * 1000;
 
@@ -286,8 +288,8 @@ async function runLive() {
     try {
       risk.rollDay();
       const now = Date.now();
-      if (now - lastScreenAt >= screenEveryMs) {
-        lastScreenAt = now;
+      if (now - lastScreenAtMs >= screenEveryMs) {
+        lastScreenAtMs = now;
         const { candidates, screened, rejected } = await feed.screenCandidates();
         logger.event('screen', { screened, candidates: candidates.map((c) => c.symbol), rejected: rejected.length });
         console.log(`[screen] ${screened} token dicek, ${candidates.length} lolos filter (${candidates.map((c) => c.symbol).join(', ') || '-'})`);

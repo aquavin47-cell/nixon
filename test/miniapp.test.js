@@ -18,6 +18,8 @@ const stubState = () => ({
   mode: 'paper',
   dryRun: true,
   uptimeSec: 123,
+  screenIntervalMin: 15,
+  nextScreenAtMs: nowMs + 600_000,
   capitalSol: 1.0385,
   startCapitalSol: 1,
   peakCapitalSol: 1.0412,
@@ -71,6 +73,9 @@ try {
     assert.match(page, /Riwayat Trade/);
     assert.match(page, /Statistik/);
     assert.match(page, /Stop Bot/);
+    assert.match(page, /Screening berikutnya/);
+    assert.match(page, /Jam WIB/);
+    assert.match(page, /Asia\/Jakarta/);
   });
   check('HTML memakai background + overlay', () => {
     assert.match(page, /data:image\/jpeg;base64,/);
@@ -99,6 +104,9 @@ try {
     assert.equal(st.positions[0].tier, 'large');
     assert.ok(st.stats && typeof st.stats.totalClosed === 'number');
     assert.ok(st.stats.byVenue && st.stats.byTier && st.stats.byEntryNo);
+    assert.equal(st.screenIntervalMin, 15);
+    assert.equal(typeof st.nextScreenAtMs, 'number');
+    assert.ok(st.nextScreenAtMs > nowMs);
   });
 
   // 4. /api/trades: riwayat dari trades.jsonl (terbaru dulu, maks 100).
