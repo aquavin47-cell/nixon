@@ -1,0 +1,137 @@
+# nixon
+
+Replika play wallet `choomrEHAFg4t1iTytnzHsLnA4rmgTCXqbabMsocusx` — **momentum scalper 60-detik, dua venue (PumpSwap + bonding curve)**. Disusun dari analisis on-chain wallet itu (352 signature, 167 trade, 78 mint, 2026-12-06).
+
+Proyek ini **terpisah** dari bot lain. Play ini dua venue; live v1 hanya PumpSwap.
+
+## Rules (ringkas — detail penuh di `../scripts/data/choom_playbook.md` §6)
+
+| Tahap | Aturan |
+|---|---|
+| **Filter** | PumpSwap AMM + pump.fun bonding curve. Umur token ≥ 15 menit (hard floor; median observasi 31,8 jam). Token pump (mint `...pump`): MC $5.500–$48.000 (core $5.500–$30.000). Non-pump: tanpa batas MC keras. TIDAK ADA filter keamanan holder. |
+| **Pemicu entry** | Momentum intraday — candle 5 menit naik **≥ 20%**, dihitung HANYA dari candle menit yang sudah tutup (tanpa lookahead). |
+| **Ukuran** | Dua tier (diskalakan 5x dari wallet 0,5/1,0 SOL, rasio 2x dipertahankan): standar **0,1 SOL**, besar **0,2 SOL** saat naik 1 jam ≥ 40%. |
+| **Re-entry** | Boleh, maks **9x per mint**; tiap entry ditandai nomor #n. |
+| **Exit** | **Time-stop keras 60 detik** — jual 100% sekali jalan, apa pun hasilnya. TIDAK ada TP/SL tetap. Runner (ASUMSI): bila PnL ≥ +15% di 60 detik, perpanjang ke time-stop kedua 600 detik. Fast exit (ASUMSI): bila PnL ≥ +40% dalam 30 detik pertama, exit segera. |
+
+**Batas jujur:** trigger momentum saja over-fire **~10x** (presisi terbaik 10,4%, recall 43,1%) — momentum itu perlu tapi TIDAK cukup; wallet ini pasti punya kondisi tambahan yang belum teridentifikasi. Bot v1 akan **over-trade** vs wallet asli. Backtest bersifat in-sample; wallet baru 29 jam (z 3,83 — signifikan, tapi satu regime).
+
+## Cara menjalankan
+
+```bash
+npm install
+npm start          # DRY_RUN (paper) — default
+npm run demo       # smoke test skenario mock (tanpa network)
+npm test           # unit check pemicu + exit + RPC + demo
+```
+
+Konfigurasi: edit `config.json` (semua parameter di sana). `DRY_RUN` default `true` (paper).
+
+### Mode DRY RUN (saat ini)
+
+- **Modal paper: 1 SOL, entry standar 0,1 SOL / besar 0,2 SOL.** Total posisi terbuka tidak boleh melebihi modal 1 SOL (dicek di `RiskManager.canOpenWithSize`).
+- **Catatan jujur: tier besar menyumbang hampir semua PnL wallet (+9,39 dari +10,26 SOL).** Bila tier besar jarang terpicu di dry run, performa bisa jauh di bawah wallet. Sebaliknya bila tier besar terpicu terus, itu sinyal korelasi 1-jam bekerja.
+- **PnL paper bersifat OPTIMISTIS vs realisasi wallet:** 37,8% lot wallet menunjukkan return candle berlawanan tanda dengan return terealisasi — fill beli wallet berada di dekat puncak intra-menit dari spike momentum, sehingga close candle meremehkan harga beli sebenarnya. Paper memakai close candle + slippage 0,5% — tetap akan melebih-lebihkan PnL vs fill nyata.
+
+### Mode demo
+
+`NIXON_DEMO=1 node src/index.js` — menjalankan 7 skenario candle sintetis (jam virtual 30 detik, tanpa network):
+
+| Skenario | Harapan |
+|---|---|
+| MOMTS | entry lalu exit **time_stop** 60 dtk (size 0,1) |
+| RUNNER | entry, +18% di 60 dtk → diperpanjang → exit **time_stop** 600 dtk |
+| FASTEXIT | entry lalu exit **fast_exit** (lonjak +45% di menit pertama) |
+| BIGTIER | entry size **besar 0,2 SOL** (naik 1j +45%) lalu **time_stop** |
+| YOUNG | ditolak filter (umur 10 mnt) |
+| BIGMC | ditolak filter (token pump MC $60.000) |
+| SMALLPUMP | tidak entry (naik 5m cuma +10%) |
+
+## Data (tanpa API key)
+
+- **Screening:** DexScreener (gratis, tanpa key) — pair PumpSwap (diutamakan) atau pump.fun bonding curve, umur token, MC.
+- **Candle menit:** GeckoTerminal OHLCV (gratis, tanpa key) — pace ~2,2 detik antar request, backoff saat 429.
+- Harga SOL: CoinGecko (gratis, tanpa key), fallback bila gagal.
+
+Screening discovery v1 memakai trending pools GeckoTerminal + `watchlist_mints` di config — aproksimasi; watcher token baru yang khusus adalah pekerjaan lanjutan.
+
+## Live trading (PumpSwap SDK — PumpSwap SAJA)
+
+Live **ADA** di v1 (`src/execution.js` → `LiveBroker`) tapi **BELUM TERUJI** — user wajib memvalidasi sendiri di VPS dengan jumlah kecil sebelum dipakai. Live HANYA jalan bila user pribadi mengubah `DRY_RUN=false` di config DAN mengisi `.env`:
+
+```bash
+cp .env.example .env   # lalu isi di VPS — JANGAN commit .env, JANGAN kirim isinya di chat
+SOLANA_RPC_URL=...              # wajib untuk live (atau SOLANA_RPC_URLS, lihat bawah)
+BOT_WALLET_PRIVATE_KEY=...      # wallet bot DEDIKASI (base58 64-byte atau array JSON)
+```
+
+- **Live hanya PumpSwap.** Entry bonding curve di mode live **DITOLAK bot** dengan pesan jelas — live bonding curve butuh program-tx builder terpisah (belum dibangun di v1).
+- Eksekusi via SDK resmi `@pump-fun/pump-swap-sdk` (program `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`): instruksi buy/sell dibangun SDK, ditandatangani **lokal** dengan wallet bot, dikirim via RPC.
+
+### Rolling RPC
+
+Live memakai **daftar RPC yang berotasi otomatis** (`src/rpc.js` → `RollingConnection`):
+
+- Urutan precedence: `SOLANA_RPC_URLS` (env, comma-separated) menang sebagai daftar → `SOLANA_RPC_URL` tunggal dicoba **pertama**, lalu default di belakangnya → `config rpc.urls` → default `["https://api.mainnet-beta.solana.com", "https://solana-rpc.publicnode.com"]`.
+- Saat pengiriman transaksi / baca state gagal (timeout, 429, koneksi putus): rotasi **sekali** ke URL berikut (round-robin) dan coba ulang; tiap URL dicoba sekali sebelum menyerah; bila semua gagal, error menyebut semua URL yang dicoba. Backoff antar rotasi 1 dtk → 2 dtk → 4 dtk (maks 30 dtk), reset saat sukses. Setiap rotasi di-log (`[rpc] pindah: <prev> -> <next> (alasan: ...)`).
+- Pengaman: bila gagal **setelah** signature didapat (konfirmasi), transaksi **tidak** dikirim ulang — lempar error langsung (tx mungkin sudah terkirim). Caveat: timeout kirim itu ambigu (tx bisa saja sudah diterima RPC pertama) — retry setelah timeout secara teori bisa double-send; cek saldo/posisi setelah error semacam itu.
+- Proteksi slippage: `live_slippage_pct` (default 2%) → maxQuote (buy) / minQuote (sell) dihitung SDK.
+- Fee PumpSwap 0,25%/side (LP 20 bps + protocol 5 bps) diperhitungkan.
+- **Validasi start:** bila RPC URL atau wallet key tidak ada / tidak valid → bot **MENOLAK start live** dengan pesan jelas (exit code 2), bukan crash.
+- Private key **TIDAK PERNAH** di-log atau ditulis ke file log. Yang tampil hanya public key wallet.
+- Saat stop (Ctrl+C): posisi **paper** ditutup otomatis; posisi **live dibiarkan terbuka** dan tercatat di `data/state.json` — user yang mengelola sendiri.
+
+### Keterbatasan granularitas live (jujur)
+
+- Poll candle 60 detik → **time-stop 60 detik di mode live efektif tertembak pada 60–120 detik** setelah entry (tergantung fase poll). Wallet aslinya keluar di 60–62 detik.
+- **Fast exit (+40% dalam 30 detik) hanya tertembak bila sebuah poll mendarat dalam 30 detik setelah entry.** Bila ingin fast exit andal, poll perlu dipercepat (pekerjaan lanjutan) atau feed diganti stream per-trade.
+- **V1 bisa re-entry segera** setelah time-stop bila jendela 5 menit masih menunjukkan ≥ +20% (tidak ada cooldown). Wallet aslinya punya jeda antar-buy median 7,4 menit — kemungkinan ada kondisi tambahan yang mencegah re-entry langsung; belum teridentifikasi.
+
+## Notifikasi Telegram
+
+Opsional. Bila `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` tidak diset, notifikasi fallback ke console (bot tetap jalan, tidak crash). Yang dinotifikasi: **ENTRY** (simbol, venue, MC, ukuran + tier, naik 5m/1j), **EXIT** (alasan time-stop/fast-exit + PnL trade + modal berjalan), **RUNNER** (perpanjangan ke 600 dtk), **ERROR KRITIS** (feed mati, transaksi live gagal), **ringkasan PnL harian** (sekali sehari, jam 21). Tanpa spam per-tick.
+
+Setup (dilakukan user sendiri):
+
+1. Buka **@BotFather** di Telegram → `/newbot` → salin token.
+2. Kirim satu pesan apa saja ke bot baru itu.
+3. Buka `https://api.telegram.org/bot<TOKEN>/getUpdates` → baca `chat.id`.
+4. Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di `.env` **di VPS** (atau via Secure Vault). Token **JANGAN** pernah ditulis di chat atau di file repo.
+
+## File
+
+```
+nixon/
+├── package.json          # start: node src/index.js; demo; test
+├── config.json           # SEMUA parameter rules (DRY_RUN default true)
+├── .env.example          # template .env (RPC, wallet key, Telegram)
+├── README.md
+├── src/
+│   ├── config.js         # load config + env (NIXON_*) + validasi live
+│   ├── rpc.js            # resolveRpcUrls + RollingConnection (rotasi RPC live)
+│   ├── data.js           # DexScreener + GeckoTerminal + registry (pace + backoff)
+│   ├── strategy.js       # fungsi murni: momentum, tier size, exit 60d/600d/fast-exit
+│   ├── execution.js      # PaperBroker (fee per venue) + LiveBroker (PumpSwap SDK)
+│   ├── risk.js           # max posisi, modal paper, PnL harian, batas modal terbuka
+│   ├── logger.js         # JSONL trades/events + state.json
+│   ├── notify.js         # Telegram (fallback console bila tak dikonfigurasi)
+│   ├── mock.js           # candle sintetis untuk demo (langkah 30 dtk)
+│   └── index.js          # loop utama + graceful shutdown + mode demo
+└── test/
+    ├── trigger.test.js   # unit check momentum/tier/filter/config/live-guard/risk
+    ├── exit.test.js      # unit check fast exit/time-stop/runner/re-entry/paper
+    └── rpc.test.js       # unit check resolveRpcUrls + rotasi RPC (endpoint mati)
+```
+
+Log & data: `data/trades.jsonl`, `data/events.jsonl`, `data/state.json` (di-ignore git).
+
+## Yang BELUM diimplementasikan / butuh validasi user
+
+- **Live BELUM teruji** — kode live ada dan terstruktur benar, tapi belum pernah mengeksekusi transaksi nyata. Validasi di VPS dengan jumlah kecil dulu.
+- **Live bonding curve belum ada** — butuh program-tx builder terpisah (pump.fun program). V1 menolak entry bonding curve di mode live.
+- Kondisi tambahan entry (penyebab over-fire ~10x) belum teridentifikasi.
+- Kriteria "runner" (mana yang dibiarkan ke 600 dtk) belum teridentifikasi — v1 memakai ambang PnL +15% di 60 detik (ASUMSI).
+- Pemicu fast-exit wallet belum teridentifikasi — v1 memakai ambang PnL +40% dalam 30 detik (ASUMSI).
+- Kausalitas sizing (apakah lot besar menyebabkan hasil lebih baik, atau sekadar cerminan tren 1-jam kuat) belum terbukti.
+- Max posisi bersamaan = 3 adalah asumsi — kalibrasi sebelum live.
+- Tidak ada cooldown re-entry di v1 (lihat keterbatasan di atas).
