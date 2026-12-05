@@ -52,6 +52,11 @@
   .muted { color: #aab3bd; font-size: 13px; }
   button.stop { background: #991b1b; color: #fff; border: 0; border-radius: 10px; padding: 11px 16px; font-size: 15px; width: 100%; margin-top: 4px; cursor: pointer; }
   button.stop:disabled { opacity: 0.6; }
+  details summary { font-size: 15px; font-weight: 700; color: #c8e6c9; cursor: pointer; }
+  details summary::-webkit-details-marker { color: #c8e6c9; }
+  input[type=number] { width: 96px; background: #0a0c10; color: #e8ecf1; border: 1px solid rgba(255,255,255,.25); border-radius: 6px; padding: 4px 6px; font-size: 14px; }
+  button.save { background: #065f46; color: #fff; border: 0; border-radius: 10px; padding: 11px 16px; font-size: 15px; width: 100%; margin-top: 8px; cursor: pointer; }
+  button.save:disabled { opacity: 0.6; }
   .param-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; font-size: 13.5px; }
   .param-grid .row { padding: 2px 0; }
   table.stats { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -84,19 +89,22 @@
     <div id="positions"></div>
   </div>
 
-  <div class="card">
-    <h2>Riwayat Trade</h2>
+  <div class="card"><details>
+    <summary>Riwayat Trade</summary>
     <div id="trades"></div>
-  </div>
+  </details></div>
+
+  <div class="card"><details>
+    <summary>Ubah Strategi</summary>
+    <div class="muted" style="margin:6px 0">Ubah parameter dari hasil evaluasi laporan pagi. Berlaku langsung tanpa restart, dan tersimpan untuk restart berikutnya.</div>
+    <div id="paramForm"></div>
+    <button class="save" id="saveParamsBtn" onclick="saveParams()">Simpan Parameter</button>
+    <div id="paramMsg" class="muted" style="margin-top:6px"></div>
+  </details></div>
 
   <div class="card">
     <h2>Statistik</h2>
     <div id="stats"></div>
-  </div>
-
-  <div class="card">
-    <h2>Parameter (read-only)</h2>
-    <div class="param-grid" id="params"></div>
   </div>
 
   <button class="stop" id="stopBtn" onclick="stopBot()">Stop Bot</button>
@@ -106,6 +114,7 @@
 <script>
 let S = null;
 let T = null;
+let P = null;
 let lastPos = [];
 const dtf = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23' });
 const wibClockFmt = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23' });
@@ -139,6 +148,7 @@ async function load() {
   try {
     S = await (await fetch('/api/state')).json();
     T = await (await fetch('/api/trades')).json();
+    P = await (await fetch('/api/params')).json();
   } catch (e) { return; }
   renderStatus(); renderPositions(); renderTrades(); renderStats(); renderParams();
 }
@@ -229,19 +239,31 @@ function renderStats() {
     bucketTable('Per venue', s.byVenue) + bucketTable('Per tier', s.byTier) + bucketTable('Per nomor entry', s.byEntryNo);
 }
 function renderParams() {
-  const c = S.config || {};
-  const p = (label, val) => `<div class="row"><span>${label}</span><b>${val}</b></div>`;
-  document.getElementById('params').innerHTML =
-    p('Trigger naik 5 mnt', (c.trigger?.rise_pct_5m ?? '-') + '%') +
-    p('Tier besar: naik 1 jam', '≥ ' + (c.size?.large_1h_rise_pct ?? '-') + '%') +
-    p('Size standar / besar', (c.size?.default_sol ?? '-') + ' / ' + (c.size?.large_sol ?? '-') + ' SOL') +
-    p('Time-stop', (c.exit?.time_stop_s ?? '-') + ' dtk') +
-    p('Runner: ambang / time-stop', '+' + (c.exit?.runner_min_pnl_pct ?? '-') + '% / ' + (c.exit?.runner_time_stop_s ?? '-') + ' dtk') +
-    p('Fast exit', '+' + (c.exit?.fast_exit_pct ?? '-') + '% / ' + (c.exit?.fast_exit_window_s ?? '-') + ' dtk') +
-    p('Max posisi', c.risk?.max_open_positions ?? '-') +
-    p('Re-entry maks / mint', (c.reentry?.max_entries_per_mint ?? '-') + 'x') +
-    p('MC pump', '$' + (c.filter?.mc_pump_min_usd ?? '-') + '–$' + (c.filter?.mc_pump_max_usd ?? '-')) +
-    p('Umur min', (c.filter?.min_age_hours ?? '-') + ' jam');
+  const el = document.getElementById('paramForm');
+  if (!P || !P.defs || !P.defs.length) { el.innerHTML = '<div class="muted">Parameter tidak tersedia</div>'; return; }
+  el.innerHTML = P.defs.map(d => {
+    const v = P.values && P.values[d.key] != null ? P.values[d.key] : '';
+    return `<div class="row"><span>${esc(d.label)}<br><span class="muted" style="font-size:11px">${d.min}–${d.max}</span></span>` +
+      `<input type="number" data-key="${esc(d.key)}" value="${v}" min="${d.min}" max="${d.max}" step="${d.step}"></div>`;
+  }).join('');
+}
+async function saveParams() {
+  const btn = document.getElementById('saveParamsBtn');
+  const msg = document.getElementById('paramMsg');
+  const patch = {};
+  document.querySelectorAll('#paramForm input[type=number]').forEach(inp => { patch[inp.dataset.key] = Number(inp.value); });
+  btn.disabled = true;
+  msg.textContent = 'Menyimpan...';
+  try {
+    const r = await (await fetch('/api/params', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) })).json();
+    if (r.ok) {
+      msg.textContent = 'Tersimpan — berlaku langsung tanpa restart.';
+      await load();
+    } else {
+      msg.textContent = 'Gagal: ' + (r.errors || ['tidak diketahui']).join('; ');
+    }
+  } catch { msg.textContent = 'Gagal menyimpan (koneksi terputus).'; }
+  btn.disabled = false;
 }
 async function stopBot() {
   if (!confirm('Hentikan bot sekarang? Posisi paper yang sedang terbuka akan ditutup dulu, lalu bot mati.')) return;

@@ -60,7 +60,16 @@ const stubState = () => ({
   },
 });
 
-const server = startMiniApp(stubState, 0, () => { stopCalled = true; });
+const server = startMiniApp(stubState, 0, () => { stopCalled = true; }, {
+  saveParams: (patch) => {
+    lastPatch = patch;
+    if (patch['trigger.rise_pct_5m'] != null && patch['trigger.rise_pct_5m'] > 100) {
+      return { ok: false, errors: ['Trigger naik 5 mnt (%): harus 5–100'] };
+    }
+    return { ok: true, errors: [], applied: patch };
+  },
+});
+let lastPatch = null;
 await new Promise((r) => server.on('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
@@ -76,6 +85,9 @@ try {
     assert.match(page, /Screening berikutnya/);
     assert.match(page, /Jam WIB/);
     assert.match(page, /Asia\/Jakarta/);
+    assert.match(page, /Ubah Strategi/);
+    assert.match(page, /Riwayat Trade/);
+    assert.doesNotMatch(page, /Parameter \(read-only\)/);
   });
   check('HTML memakai background + overlay', () => {
     assert.match(page, /data:image\/jpeg;base64,/);
@@ -124,7 +136,49 @@ try {
     }
   });
 
-  // 5. POST /api/stop memanggil onStop.
+  // 6. GET /api/params: definisi + nilai parameter strategi.
+  const pr = await (await fetch(base + '/api/params')).json();
+  check('GET /api/params: defs + nilai saat ini', () => {
+    assert.ok(Array.isArray(pr.defs) && pr.defs.length >= 10);
+    assert.equal(pr.values['trigger.rise_pct_5m'], 20);
+    assert.equal(pr.values['exit.time_stop_s'], 60);
+    assert.equal(pr.values['filter.mc_pump_max_usd'], 48000);
+  });
+
+  // 7. POST /api/params valid -> 200 + saveParams dipanggil.
+  const okRes = await fetch(base + '/api/params', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ 'trigger.rise_pct_5m': 25 }),
+  });
+  const okJson = await okRes.json();
+  check('POST /api/params valid: 200 + patch tersimpan', () => {
+    assert.equal(okRes.status, 200);
+    assert.equal(okJson.ok, true);
+    assert.deepEqual(lastPatch, { 'trigger.rise_pct_5m': 25 });
+  });
+
+  // 8. POST /api/params tidak valid -> 400 + errors.
+  const badRes = await fetch(base + '/api/params', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ 'trigger.rise_pct_5m': 500 }),
+  });
+  const badJson = await badRes.json();
+  check('POST /api/params tidak valid: 400 + errors', () => {
+    assert.equal(badRes.status, 400);
+    assert.equal(badJson.ok, false);
+    assert.ok(badJson.errors && badJson.errors.length > 0);
+  });
+
+  // 9. POST /api/params body bukan JSON -> 400.
+  const junkRes = await fetch(base + '/api/params', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: 'bukan-json{',
+  });
+  check('POST /api/params body rusak: 400', async () => {
+    assert.equal(junkRes.status, 400);
+  });
+
+  // 10. POST /api/stop memanggil onStop.
   const stopRes = await fetch(base + '/api/stop', { method: 'POST' });
   const stopJson = await stopRes.json();
   check('POST /api/stop ok + onStop dipanggil', () => {
@@ -133,7 +187,7 @@ try {
     assert.equal(stopCalled, true);
   });
 
-  // 6. Route tak dikenal -> 404.
+  // 11. Route tak dikenal -> 404.
   const nf = await fetch(base + '/api/tidak-ada');
   check('route tak dikenal 404', () => assert.equal(nf.status, 404));
 

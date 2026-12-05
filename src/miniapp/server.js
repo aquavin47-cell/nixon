@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTrades } from '../logger.js';
+import { PARAM_DEFS, getParamValue } from '../config.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..', '..');
@@ -81,6 +82,46 @@ function tradeStats() {
   return s;
 }
 
+// POST /api/params — simpan parameter strategi dari submenu Ubah Strategi.
+// Body JSON {key: value}; nilai divalidasi dulu; perubahan berlaku langsung
+// (cfg di-mutasi) + tersimpan di data/params.override.json untuk restart.
+function handleParamsPost(req, res, opts) {
+  const chunks = [];
+  let size = 0;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > 8192) { req.destroy(); return; }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    try {
+      const patch = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (typeof opts.saveParams !== 'function') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, errors: ['penyimpanan parameter tidak tersedia'] }));
+        return;
+      }
+      const r = opts.saveParams(patch);
+      if (!r.ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, errors: r.errors }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, applied: r.applied }));
+    } catch (e) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, errors: ['body JSON tidak valid: ' + e.message] }));
+    }
+  });
+  req.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, errors: ['gagal membaca body'] }));
+    }
+  });
+}
+
 function readClosedTrades(limit = 100) {
   const closes = readTrades(DATA_DIR).filter((t) => t.event === 'close');
   closes.sort((a, b) => new Date(b.ts) - new Date(a.ts));
@@ -89,10 +130,24 @@ function readClosedTrades(limit = 100) {
 
 // Mini App backend. getState: () => status bot + posisi terbuka (in-memory,
 // dari index.js). onStop: () => graceful shutdown bot (dari index.js).
-export function startMiniApp(getState, port, onStop) {
+// opts.getParams: () => nilai parameter strategi saat ini (dari cfg).
+// opts.saveParams: (patch) => {ok, errors, applied} — validasi + simpan.
+export function startMiniApp(getState, port, onStop, opts = {}) {
   const html = fs.readFileSync(path.join(here, 'index.html'), 'utf8');
   const server = http.createServer((req, res) => {
     try {
+      if (req.url === '/api/params' && req.method === 'GET') {
+        const st = getState();
+        const values = {};
+        for (const d of PARAM_DEFS) values[d.key] = getParamValue(st.config || {}, d.key);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ defs: PARAM_DEFS, values }));
+        return;
+      }
+      if (req.url === '/api/params' && req.method === 'POST') {
+        handleParamsPost(req, res, opts);
+        return;
+      }
       if (req.url === '/' || req.url.startsWith('/?')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);

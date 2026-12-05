@@ -54,11 +54,12 @@ Dashboard web buat memantau trade dari HP — ikut jalan bersama bot (port defau
 **Cara akses:** buka di browser HP `http://<IP-VPS>:8788` (IP VPS dari `curl ifconfig.me` di VPS). Bila browser timeout padahal bot jalan, buka dulu port **8788** (inbound TCP) di firewall/security group cloud provider.
 
 **Isi dashboard** (auto-refresh tiap 5 detik, tanpa reload halaman):
-- Status: mode paper/live, modal paper, PnL hari ini + PnL total, Win/Lose, win rate, expectancy, trade tertutup, uptime
+- Status: mode paper/live, modal paper, PnL hari ini + PnL total, Win/Lose, win rate, expectancy, trade tertutup, **hitung mundur "Screening berikutnya"** (MM:SS) + **Jam WIB** live (Asia/Jakarta)
 - Posisi Terbuka: simbol, venue, waktu entry, MC entry, size + tier, harga/MC saat ini, PnL berjalan, lama hold + **hitung mundur time-stop** (60 dtk / 600 dtk runner)
-- Riwayat Trade (per kartu): Entry + Close (tanggal, jam, MC), hold + alasan exit (time_stop / fast_exit), PnL, size, tier, entry #n, venue — waktu Asia/Singapore
 - Statistik: PnL per venue (PumpSwap vs bonding curve), per tier (standar vs besar), per nomor entry (#1/#2/#3+)
-- Parameter (read-only) + tombol **Stop Bot** (merah, dengan konfirmasi — menutup posisi paper dulu lalu mematikan bot)
+- **Sub menu "Riwayat Trade"** (tertutup, ketuk untuk buka): per kartu Entry + Close (tanggal, jam, MC), hold + alasan exit (time_stop / fast_exit), PnL, size, tier, entry #n, venue — semua jam dalam WIB
+- **Sub menu "Ubah Strategi"** (tertutup, ketuk untuk buka): ubah parameter strategi dari hasil evaluasi laporan pagi — trigger, tier besar, size, time-stop, runner, fast exit, max posisi, re-entry, MC pump, umur min. **Berlaku langsung tanpa restart** dan tersimpan di `data/params.override.json` (tidak ikut ke repo, jadi `git pull` tidak konflik). Nilai di luar batas ditolak dengan pesan error.
+- Tombol **Stop Bot** (merah, dengan konfirmasi — menutup posisi paper dulu lalu mematikan bot)
 
 **PERINGATAN KEAMANAN:** dashboard ini **tanpa login/auth** — siapa pun yang tahu IP:port bisa melihat trade dan menekan Stop. Jangan bagikan alamatnya dan jangan biarkan port 8788 terbuka permanen. Bila bot gagal bind port (mis. port sudah dipakai), bot tetap jalan — hanya dashboard yang tidak tampil (cek log `[miniapp]`).
 
@@ -108,7 +109,14 @@ Live memakai **daftar RPC yang berotasi otomatis** (`src/rpc.js` → `RollingCon
 
 ## Notifikasi Telegram
 
-Opsional. Bila `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` tidak diset, notifikasi fallback ke console (bot tetap jalan, tidak crash). Yang dinotifikasi: **ENTRY** (simbol, venue, MC, ukuran + tier, naik 5m/1j), **EXIT** (alasan time-stop/fast-exit + PnL trade + modal berjalan), **RUNNER** (perpanjangan ke 600 dtk), **ERROR KRITIS** (feed mati, transaksi live gagal), **ringkasan PnL harian** (sekali sehari, jam 21). Tanpa spam per-tick.
+Opsional. Bila `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` tidak diset, notifikasi fallback ke console (bot tetap jalan, tidak crash).
+
+**Telegram HANYA untuk laporan pagi + error kritis — notifikasi per-trade (ENTRY/EXIT/RUNNER) MATI secara default** (`config.json` → `notify.on_entry/on_exit/on_runner: false`). Yang dikirim:
+- **Laporan pagi** (sekali sehari, jam **07:00 WIB** — `notify.morning_report_hour_wib`, matikan via `on_morning_report: false`): evaluasi 24 jam terakhir — trade, win rate, expectancy, PnL, per venue/tier/entry#, exit, runner, entry yang terpicu vs ditolak, feed error, watchlist — plus **saran perbaikan terhadap perubahan market** (mis. win rate turun → pertimbangkan menaikkan trigger 5 mnt; runner merugikan → naikkan ambang; tier besar kalah → naikkan ambang 1 jam). Saran selalu menyebut ukuran sampel dan bersifat bahan evaluasi, bukan perintah. Parameter diubah dari Mini App → submenu Ubah Strategi.
+- **ERROR KRITIS** (feed mati, transaksi live gagal).
+- **Ringkasan PnL harian** (sekali sehari, jam 21 — `notify.daily_summary_hour_local`).
+
+Tanpa spam per-tick. Bila bot mati saat jam 07:00, laporan hari itu tidak terkirim (tidak ada pengiriman susulan).
 
 Setup (dilakukan user sendiri):
 
@@ -134,6 +142,8 @@ nixon/
 │   ├── risk.js           # max posisi, modal paper, PnL harian, batas modal terbuka
 │   ├── logger.js         # JSONL trades/events + state.json
 │   ├── notify.js         # Telegram (fallback console bila tak dikonfigurasi)
+│   ├── morning.js        # laporan pagi: evaluasi 24 jam + saran perbaikan (WIB)
+│   ├── config.js         # load config + override env + param override (PARAM_DEFS)
 │   ├── mock.js           # candle sintetis untuk demo (langkah 30 dtk)
 │   ├── miniapp/
 │   │   ├── server.js     # HTTP dashboard (port 8788) + API /api/state /api/trades /api/stop

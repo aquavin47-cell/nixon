@@ -1,12 +1,117 @@
 // nixon/src/config.js — load config.json + override dari env.
 // DRY_RUN default TRUE (paper). Live hanya jalan bila user sendiri mengubah
 // DRY_RUN=false DAN wallet key + RPC tersedia (validasi ada di index.js).
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG_PATH = join(ROOT, 'config.json');
+const PARAMS_OVERRIDE_PATH = join(ROOT, 'data', 'params.override.json');
+
+// Parameter strategi yang bisa diubah dari Mini App (submenu Ubah Strategi).
+// Disimpan di data/params.override.json (di-gitignore — tidak pernah masuk
+// repo, jadi git pull tidak konflik). Berlaku langsung tanpa restart.
+export const PARAM_DEFS = [
+  { key: 'trigger.rise_pct_5m', label: 'Trigger naik 5 mnt (%)', min: 5, max: 100, step: 1 },
+  { key: 'size.large_1h_rise_pct', label: 'Tier besar: naik 1 jam (%)', min: 10, max: 200, step: 1 },
+  { key: 'size.default_sol', label: 'Size standar (SOL)', min: 0.01, max: 1, step: 0.01 },
+  { key: 'size.large_sol', label: 'Size besar (SOL)', min: 0.01, max: 1, step: 0.01 },
+  { key: 'exit.time_stop_s', label: 'Time-stop (dtk)', min: 10, max: 600, step: 1 },
+  { key: 'exit.runner_min_pnl_pct', label: 'Runner: ambang PnL (%)', min: 5, max: 100, step: 1 },
+  { key: 'exit.runner_time_stop_s', label: 'Runner: time-stop (dtk)', min: 60, max: 1800, step: 1 },
+  { key: 'exit.fast_exit_pct', label: 'Fast exit (%)', min: 10, max: 200, step: 1 },
+  { key: 'exit.fast_exit_window_s', label: 'Fast exit: jendela (dtk)', min: 10, max: 120, step: 1 },
+  { key: 'risk.max_open_positions', label: 'Max posisi terbuka', min: 1, max: 10, step: 1 },
+  { key: 'reentry.max_entries_per_mint', label: 'Re-entry maks / mint', min: 1, max: 20, step: 1 },
+  { key: 'filter.mc_pump_min_usd', label: 'MC pump min (USD)', min: 1000, max: 100000, step: 100 },
+  { key: 'filter.mc_pump_max_usd', label: 'MC pump max (USD)', min: 5000, max: 500000, step: 100 },
+  { key: 'filter.min_age_hours', label: 'Umur min (jam)', min: 0, max: 168, step: 0.25 },
+];
+
+export function getParamValue(cfg, key) {
+  return key.split('.').reduce((o, k) => (o == null ? undefined : o[k]), cfg);
+}
+
+function setParamValue(cfg, key, value) {
+  const ks = key.split('.');
+  let o = cfg;
+  for (let i = 0; i < ks.length - 1; i++) {
+    if (o[ks[i]] == null) o[ks[i]] = {};
+    o = o[ks[i]];
+  }
+  o[ks[ks.length - 1]] = value;
+}
+
+// Validasi patch {key: value} terhadap PARAM_DEFS. cfg dipakai untuk cek
+// lintas-field (MC max harus di atas MC min). Mengembalikan {ok, errors, applied}.
+export function validateParamsPatch(patch, cfg) {
+  const errors = [];
+  const applied = {};
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, errors: ['patch harus objek'], applied };
+  }
+  for (const [key, raw] of Object.entries(patch)) {
+    const def = PARAM_DEFS.find((d) => d.key === key);
+    if (!def) { errors.push(`${key}: parameter tidak dikenal`); continue; }
+    const v = Number(raw);
+    if (!Number.isFinite(v)) { errors.push(`${def.label}: bukan angka`); continue; }
+    if (v < def.min || v > def.max) { errors.push(`${def.label}: harus ${def.min}–${def.max}`); continue; }
+    applied[key] = v;
+  }
+  if (cfg) {
+    const minUsd = applied['filter.mc_pump_min_usd'] ?? getParamValue(cfg, 'filter.mc_pump_min_usd');
+    const maxUsd = applied['filter.mc_pump_max_usd'] ?? getParamValue(cfg, 'filter.mc_pump_max_usd');
+    if (Number.isFinite(minUsd) && Number.isFinite(maxUsd) && maxUsd <= minUsd) {
+      errors.push('MC pump max harus di atas MC pump min');
+    }
+    const sizeStd = applied['size.default_sol'] ?? getParamValue(cfg, 'size.default_sol');
+    const sizeLarge = applied['size.large_sol'] ?? getParamValue(cfg, 'size.large_sol');
+    if (Number.isFinite(sizeStd) && Number.isFinite(sizeLarge) && sizeLarge < sizeStd) {
+      errors.push('Size besar tidak boleh lebih kecil dari size standar');
+    }
+  }
+  return { ok: errors.length === 0, errors, applied };
+}
+
+// Terapkan patch ke cfg (mutasi in-place — bot langsung memakai nilai baru
+// tanpa restart). Mengembalikan hasil validasi.
+export function applyParamsPatch(cfg, patch) {
+  const v = validateParamsPatch(patch, cfg);
+  if (!v.ok) return v;
+  for (const [k, val] of Object.entries(v.applied)) setParamValue(cfg, k, val);
+  return v;
+}
+
+// Muat override tersimpan ke cfg. Dipanggil loadConfig() setelah env.
+export function loadParamsOverride(cfg, dataDir = join(ROOT, 'data')) {
+  const p = join(dataDir, 'params.override.json');
+  if (!existsSync(p)) return {};
+  try {
+    const patch = JSON.parse(readFileSync(p, 'utf8'));
+    return applyParamsPatch(cfg, patch).applied;
+  } catch {
+    return {};
+  }
+}
+
+// Simpan patch: validasi + mutasi cfg + tulis file override (atomik).
+export function saveParamsOverride(cfg, patch, dataDir = join(ROOT, 'data')) {
+  const v = validateParamsPatch(patch, cfg);
+  if (!v.ok) return v;
+  for (const [k, val] of Object.entries(v.applied)) setParamValue(cfg, k, val);
+  mkdirSync(dataDir, { recursive: true });
+  const p = join(dataDir, 'params.override.json');
+  let existing = {};
+  try {
+    if (existsSync(p)) existing = JSON.parse(readFileSync(p, 'utf8'));
+  } catch { /* file rusak -> tulis ulang */ }
+  const merged = { ...existing, ...v.applied };
+  const tmp = p + '.tmp';
+  writeFileSync(tmp, JSON.stringify(merged, null, 2));
+  renameSync(tmp, p);
+  return { ok: true, errors: [], applied: v.applied };
+}
 
 // .env dibaca manual (tanpa dependensi dotenv): baris KEY=VALUE, abaikan komentar.
 export function loadEnvFile(path = join(ROOT, '.env')) {
@@ -58,6 +163,9 @@ export function loadConfig() {
   // diambil lewat CoinGecko On-chain API (100 req/mnt) bukan GeckoTerminal
   // keyless (~10 req/mnt per IP bersama). Key TIDAK PERNAH ditulis di config.json.
   cfg.data.coingecko_api_key = (process.env.COINGECKO_API_KEY || '').trim();
+  // Override parameter dari Mini App (data/params.override.json) — diterapkan
+  // terakhir supaya save terbaru dari dashboard selalu menang.
+  loadParamsOverride(cfg);
   return cfg;
 }
 

@@ -16,7 +16,7 @@
 // efektif tertembak pada 60-120 detik setelah entry (tergantung fase poll).
 // Fast exit (+40% dalam 30 detik) hanya tertembak bila sebuah poll mendarat
 // dalam 30 detik setelah entry. Demo memakai langkah 30 detik sehingga exact.
-import { loadConfig, loadEnvFile, validateLiveConfig, env, ROOT_DIR } from './config.js';
+import { loadConfig, loadEnvFile, validateLiveConfig, env, ROOT_DIR, saveParamsOverride } from './config.js';
 import { resolveRpcUrls } from './rpc.js';
 import { DataFeed } from './data.js';
 import {
@@ -34,6 +34,8 @@ import { RiskManager } from './risk.js';
 import { Logger } from './logger.js';
 import { TelegramNotifier } from './notify.js';
 import { createMockFeed, DEMO_EXPECTED, DEMO_EXPECTED_SIZE, DEMO_EXPECTED_HOLD_MIN_MS } from './mock.js';
+import { generateMorningReport, readEvents, wibParts } from './morning.js';
+import { readTrades } from './logger.js';
 import { startMiniApp } from './miniapp/server.js';
 import { join } from 'node:path';
 
@@ -57,6 +59,7 @@ let stats = { wins: 0, losses: 0 };
 const startedAtMs = Date.now();
 let lastFeedErrorNotifyAt = 0;
 let lastScreenAtMs = 0; // jam screening terakhir (dipakai Mini App: hitung mundur screening berikutnya)
+let lastMorningReportKey = null; // kunci hari WIB laporan pagi terakhir yang terkirim
 
 function fmtSol(n) {
   return `${n >= 0 ? '+' : ''}${Number(n).toFixed(4)} SOL`;
@@ -123,7 +126,11 @@ async function openPosition(token, triggerInfo, nowMs, solUsd) {
   risk.onOpen(sizeSol);
   logger.trade({ event: 'open', mode: MODE(), ...pos, tokens: pos.tokens });
   logger.event('entry', { mint: token.mint, symbol: token.symbol, sizeSol, tier, entryNo, rise5m: triggerInfo.rise5m, rise1h: triggerInfo.rise1h });
-  await notify.entry({ symbol: token.symbol, mint: token.mint, mcUsd: token.mcUsd, sizeSol, tier, rise5m: triggerInfo.rise5m, rise1h: triggerInfo.rise1h, venue: token.venue, mode: MODE() });
+  // Notifikasi entry MATI secara default (config notify.on_entry=false):
+  // Telegram hanya untuk laporan pagi + error kritis, bukan per-trade.
+  if (cfg.notify.on_entry !== false) {
+    await notify.entry({ symbol: token.symbol, mint: token.mint, mcUsd: token.mcUsd, sizeSol, tier, rise5m: triggerInfo.rise5m, rise1h: triggerInfo.rise1h, venue: token.venue, mode: MODE() });
+  }
   console.log(`[entry] ${token.symbol} #${entryNo} ${sizeSol} SOL (${tier}) @ $${pos.entryPriceUsd.toFixed(6)} (naik 5m ${triggerInfo.rise5m !== null ? triggerInfo.rise5m.toFixed(2) : '?'}%, 1j ${triggerInfo.rise1h !== null ? triggerInfo.rise1h.toFixed(2) : '?'}%)`);
   return pos;
 }
@@ -164,7 +171,10 @@ async function closePosition(pos, reason, exitPriceUsd, nowMs, solUsd) {
   };
   logger.trade(rec);
   logger.event('exit', { mint: pos.mint, symbol: pos.symbol, reason, pnlSol });
-  await notify.exit({ symbol: pos.symbol, mint: pos.mint, reason, pnlSol, pnlPct, capitalSol: risk.capitalSol, mode: MODE(), entryNo: pos.entryNo });
+  // Notifikasi exit MATI secara default (config notify.on_exit=false).
+  if (cfg.notify.on_exit !== false) {
+    await notify.exit({ symbol: pos.symbol, mint: pos.mint, reason, pnlSol, pnlPct, capitalSol: risk.capitalSol, mode: MODE(), entryNo: pos.entryNo });
+  }
   console.log(`[exit] ${pos.symbol} #${pos.entryNo} ${reason} PnL ${fmtSol(pnlSol)} (${pnlPct.toFixed(2)}%)`);
   return rec;
 }
@@ -185,7 +195,10 @@ async function tickToken(token, nowMs, solUsd) {
         pos.extended = true;
         const pnl = positionReturnPct(pos.entryPriceUsd, last.c);
         logger.event('runner_extend', { mint: pos.mint, symbol: pos.symbol, pnlPct: pnl });
-        await notify.runner({ symbol: pos.symbol, mint: pos.mint, pnlPct: pnl ?? 0, mode: MODE() });
+        // Notifikasi runner MATI secara default (config notify.on_runner=false).
+        if (cfg.notify.on_runner !== false) {
+          await notify.runner({ symbol: pos.symbol, mint: pos.mint, pnlPct: pnl ?? 0, mode: MODE() });
+        }
         console.log(`[runner] ${pos.symbol} #${pos.entryNo} diperpanjang ke 600 dtk (PnL +${(pnl ?? 0).toFixed(2)}% di 60 dtk)`);
         return;
       }
@@ -273,6 +286,31 @@ async function maybeDailySummary() {
   }
 }
 
+// Laporan pagi Telegram: evaluasi 24 jam + saran perbaikan. Dikirim sekali
+// sehari saat jam WIB mencapai cfg.notify.morning_report_hour_wib (default 7).
+// Gagal kirim tidak boleh mematikan loop.
+async function maybeMorningReport() {
+  if (cfg.notify.on_morning_report === false) return;
+  const hour = cfg.notify.morning_report_hour_wib ?? 7;
+  const { hour: wibHour, dayKey: wibDay } = wibParts(new Date());
+  if (wibHour !== hour) return;
+  if (lastMorningReportKey === wibDay) return;
+  lastMorningReportKey = wibDay;
+  try {
+    const dataDir = join(ROOT_DIR, 'data');
+    const text = generateMorningReport({
+      cfg,
+      nowMs: Date.now(),
+      trades: readTrades(dataDir),
+      events: readEvents(dataDir),
+      watchlist: feed.registry.all().map((t) => ({ symbol: t.symbol })),
+    });
+    await notify.send(text);
+  } catch (e) {
+    console.error(`[laporan-pagi] gagal: ${e.message}`);
+  }
+}
+
 // ------------------------------------------------------------- LIVE LOOP
 async function runLive() {
   console.log(`[nixon] mode=${MODE()} dry_run=${cfg.DRY_RUN} time-stop=${cfg.exit.time_stop_s}s runner=${cfg.exit.runner_time_stop_s}s fast-exit=+${cfg.exit.fast_exit_pct}%/${cfg.exit.fast_exit_window_s}s max_pos=${cfg.risk.max_open_positions} (ASUMSI)`);
@@ -312,6 +350,7 @@ async function runLive() {
       feed.registry.prune();
       saveState();
       await maybeDailySummary();
+      await maybeMorningReport();
     } catch (e) {
       logger.event('loop_error', { error: e.message });
       console.error(`[loop] error: ${e.message}`);
@@ -478,12 +517,16 @@ async function main() {
   process.on('SIGTERM', () => onStop('SIGTERM'));
 
   // Mini App dashboard (port 8788 default). Bila gagal bind, server.js hanya
-  // log warning — bot tetap jalan tanpa dashboard.
+  // log warning — bot tetap jalan tanpa dashboard. Save parameter dari
+  // submenu Ubah Strategi memutasi cfg langsung (berlaku tanpa restart) +
+  // tersimpan di data/params.override.json untuk restart berikutnya.
   const miniCfg = cfg.miniapp || {};
   if (miniCfg.enabled !== false) {
     const port = Number(process.env.NIXON_MINIAPP_PORT) || miniCfg.port || 8788;
     try {
-      miniServer = startMiniApp(getState, port, () => onStop('MINIAPP'));
+      miniServer = startMiniApp(getState, port, () => onStop('MINIAPP'), {
+        saveParams: (patch) => saveParamsOverride(cfg, patch),
+      });
     } catch (e) {
       console.warn(`[miniapp] gagal start: ${e.message} — bot tetap jalan tanpa dashboard.`);
     }
