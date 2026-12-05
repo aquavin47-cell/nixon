@@ -273,6 +273,7 @@ async function maybeDailySummary() {
 // ------------------------------------------------------------- LIVE LOOP
 async function runLive() {
   console.log(`[nixon] mode=${MODE()} dry_run=${cfg.DRY_RUN} time-stop=${cfg.exit.time_stop_s}s runner=${cfg.exit.runner_time_stop_s}s fast-exit=+${cfg.exit.fast_exit_pct}%/${cfg.exit.fast_exit_window_s}s max_pos=${cfg.risk.max_open_positions} (ASUMSI)`);
+  console.log(`[nixon] data feed: ${feed.onchainSource()}`);
   if (!cfg.DRY_RUN) {
     console.log(`[nixon] LIVE wallet: ${broker.walletAddress}`);
     console.log('[nixon] PERINGATAN: live BELUM teruji — validasi dulu dengan jumlah kecil. Live hanya PumpSwap; entry bonding curve ditolak.');

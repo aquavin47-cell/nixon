@@ -54,6 +54,10 @@ export function loadConfig() {
       cfg.miniapp.port = n;
     }
   }
+  // CoinGecko Demo key (opsional, dari .env): bila diisi, candle + trending
+  // diambil lewat CoinGecko On-chain API (100 req/mnt) bukan GeckoTerminal
+  // keyless (~10 req/mnt per IP bersama). Key TIDAK PERNAH ditulis di config.json.
+  cfg.data.coingecko_api_key = (process.env.COINGECKO_API_KEY || '').trim();
   return cfg;
 }
 

@@ -64,13 +64,15 @@ Dashboard web buat memantau trade dari HP — ikut jalan bersama bot (port defau
 
 Background dashboard memakai gambar patung malaikat (dari user) dengan overlay gelap semi-transparan supaya teks tetap terbaca. Gambar itu di-embed sebagai data URI base64 di `src/miniapp/index.html` (sumbernya `public/bg.jpg`, file lokal saja — tidak ikut ke repo karena GitHub snapshot hanya menerima file teks).
 
-## Data (tanpa API key)
+## Data (API key opsional — disarankan)
 
 - **Screening:** DexScreener (gratis, tanpa key) — pair PumpSwap (diutamakan) atau pump.fun bonding curve, umur token, MC.
-- **Candle menit:** GeckoTerminal OHLCV (gratis, tanpa key) — pace ~2,2 detik antar request, backoff saat 429.
-- Harga SOL: CoinGecko (gratis, tanpa key), fallback bila gagal.
+- **Candle menit + trending:** CoinGecko On-chain API bila `COINGECKO_API_KEY` diisi di `.env` (Demo key gratis, 100 req/mnt, header `x-cg-demo-api-key`), atau GeckoTerminal keyless bila kosong (~10 req/mnt per IP bersama — rawan HTTP 429, terbukti di VPS 2026-12-06: TROLL gagal 5x karena dipoll terakhir saat budget IP habis). Pace ~2,2 detik antar request, backoff saat 429. Baris startup `[nixon] data feed: ...` menunjukkan sumber yang aktif.
+- Harga SOL: CoinGecko (gratis; memakai Demo key yang sama bila diisi), fallback bila gagal.
 
-Screening discovery v1 memakai trending pools GeckoTerminal + `watchlist_mints` di config — aproksimasi; watcher token baru yang khusus adalah pekerjaan lanjutan.
+Cara dapat Demo key (gratis, tanpa kartu): akun di coingecko.com → On-chain DEX API → paket Demo. Key diketik langsung di VPS / via Secure Vault — jangan kirim di chat, jangan commit `.env`.
+
+Screening discovery v1 memakai trending pools (sumber di atas) + `watchlist_mints` di config — aproksimasi; watcher token baru yang khusus adalah pekerjaan lanjutan.
 
 ## Live trading (PumpSwap SDK — PumpSwap SAJA)
 
@@ -126,7 +128,7 @@ nixon/
 ├── src/
 │   ├── config.js         # load config + env (NIXON_*) + validasi live
 │   ├── rpc.js            # resolveRpcUrls + RollingConnection (rotasi RPC live)
-│   ├── data.js           # DexScreener + GeckoTerminal + registry (pace + backoff)
+│   ├── data.js           # DexScreener + CoinGecko On-chain / GeckoTerminal + registry (pace + backoff)
 │   ├── strategy.js       # fungsi murni: momentum, tier size, exit 60d/600d/fast-exit
 │   ├── execution.js      # PaperBroker (fee per venue) + LiveBroker (PumpSwap SDK)
 │   ├── risk.js           # max posisi, modal paper, PnL harian, batas modal terbuka

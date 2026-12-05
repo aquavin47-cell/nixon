@@ -1,5 +1,7 @@
-// nixon/src/data.js — feed data: DexScreener (screening) + GeckoTerminal OHLCV
-// (candle menit). Keduanya GRATIS, tanpa API key.
+// nixon/src/data.js — feed data: DexScreener (screening) + OHLCV candle menit.
+// Candle diambil lewat CoinGecko On-chain API bila COINGECKO_API_KEY diisi
+// (Demo key gratis, 100 req/mnt, header x-cg-demo-api-key), atau lewat
+// GeckoTerminal keyless bila kosong (~10 req/mnt per IP bersama — rawan 429).
 // Aturan: pace antar request, backoff eksponensial saat 429/5xx, jangan dihantam.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -10,7 +12,7 @@ export class RateLimitedFetcher {
     this.lastAt = 0;
   }
 
-  async fetchJson(url, label = 'fetch') {
+  async fetchJson(url, label = 'fetch', extraHeaders = {}) {
     let delay = 1000;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       const wait = this.paceMs - (Date.now() - this.lastAt);
@@ -19,7 +21,7 @@ export class RateLimitedFetcher {
       let res;
       try {
         res = await fetch(url, {
-          headers: { 'User-Agent': 'nixon/0.1 (paper bot; contact: local)', Accept: 'application/json' },
+          headers: { 'User-Agent': 'nixon/0.1 (paper bot; contact: local)', Accept: 'application/json', ...extraHeaders },
           signal: AbortSignal.timeout(20000),
         });
       } catch (e) {
@@ -108,12 +110,35 @@ export class DataFeed {
     this.isMock = false;
   }
 
+  // Sumber candle/trending: CoinGecko On-chain API bila Demo key diisi
+  // (base dari coingecko_base + /onchain, header x-cg-demo-api-key),
+  // atau GeckoTerminal keyless bila kosong. Respons keduanya berbentuk sama
+  // (data.attributes.ohlcv_list), jadi normalizeCandles tidak berubah.
+  onchainBase() {
+    return this.cfg.data.coingecko_api_key
+      ? `${this.cfg.data.coingecko_base}/onchain`
+      : this.cfg.data.geckoterminal_base;
+  }
+
+  onchainHeaders() {
+    return this.cfg.data.coingecko_api_key
+      ? { 'x-cg-demo-api-key': this.cfg.data.coingecko_api_key }
+      : {};
+  }
+
+  onchainSource() {
+    return this.cfg.data.coingecko_api_key
+      ? 'coingecko-onchain (Demo key, 100 req/mnt)'
+      : 'geckoterminal keyless (~10 req/mnt/IP bersama)';
+  }
+
   async getSolUsd() {
     if (Date.now() - this.solUsdAt < 60_000) return this.solUsd;
     try {
       const j = await this.fetcher.fetchJson(
         `${this.cfg.data.coingecko_base}/simple/price?ids=solana&vs_currencies=usd`,
         'coingecko sol price',
+        this.onchainHeaders(),
       );
       const p = j?.solana?.usd;
       if (Number.isFinite(p) && p > 0) {
@@ -142,20 +167,21 @@ export class DataFeed {
     return null;
   }
 
-  // GeckoTerminal: candle menit untuk satu pool.
+  // On-chain API: candle menit untuk satu pool.
   async getMinuteCandles(poolAddress, limit = 300) {
     const url =
-      `${this.cfg.data.geckoterminal_base}/networks/solana/pools/${poolAddress}` +
+      `${this.onchainBase()}/networks/solana/pools/${poolAddress}` +
       `/ohlcv/minute?aggregate=1&limit=${limit}&currency=usd`;
-    const j = await this.fetcher.fetchJson(url, `geckoterminal ohlcv ${poolAddress.slice(0, 8)}`);
+    const j = await this.fetcher.fetchJson(url, `onchain ohlcv ${poolAddress.slice(0, 8)}`, this.onchainHeaders());
     return normalizeCandles(j?.data?.attributes?.ohlcv_list);
   }
 
-  // GeckoTerminal: pool trending Solana (kandidat discovery v1).
+  // On-chain API: pool trending Solana (kandidat discovery v1).
   async getTrendingPools() {
     const j = await this.fetcher.fetchJson(
-      `${this.cfg.data.geckoterminal_base}/networks/solana/trending_pools`,
-      'geckoterminal trending',
+      `${this.onchainBase()}/networks/solana/trending_pools`,
+      'onchain trending',
+      this.onchainHeaders(),
     );
     return Array.isArray(j?.data) ? j.data : [];
   }
