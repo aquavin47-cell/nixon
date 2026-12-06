@@ -210,8 +210,8 @@ function renderOpenStrip() {
   if (!lastPos.length) { el.innerHTML = ''; return; }
   el.innerHTML = lastPos.map(p => {
     const remainMs = Math.max(0, (p.timeStopMs || 60000) - (Date.now() - (p.openedAtMs || Date.now())));
-    return `<div class="openpos">Posisi: <b>${esc(p.symbol)}</b> ${esc(p.venue)} · ${p.tier === 'large' ? '0,2' : '0,1'} SOL` +
-      (p.extended ? ' · runner' : '') +
+    return `<div class="openpos">Posisi: <b>${esc(p.symbol)}</b> support ${fmtMc(p.supportMcUsd)} (${p.touches || '-'}x sentuh)` +
+      (p.tp1Done ? ' · TP1 tercapai, sisa ' + Math.round((p.remainingFraction || 0) * 100) + '%' : '') +
       ` · <span class="${cls(p.pnlSol)}">${fmtSol(p.pnlSol)} (${fmtPct(p.pnlPct)})</span>` +
       ` · sisa <span class="countdown">${fmtDur(remainMs)}</span></div>`;
   }).join('');
@@ -280,7 +280,7 @@ function renderTrades() {
     const entryMc = t.entryMcUsd;
     const exitMc = t.exitMcUsd;
     return `<div class="trade"><div class="t-head"><b>${esc(t.symbol)}</b>` +
-      `<span class="t-type">${esc(t.venue)} · ${esc(t.tier)}${t.entryNo ? ' #' + t.entryNo : ''}${t.extended ? ' · runner' : ''}</span>` +
+      `<span class="t-type">support ${fmtMc(t.supportMcUsd)}${t.entryNo ? ' · #' + t.entryNo : ''}${t.partial ? ' · parsial' : ''}</span>` +
       `<span class="t-pnl ${cls(t.pnlSol)}">${fmtSol(t.pnlSol)} (${fmtPct(t.pnlPct)})</span></div>` +
       `<div class="t-row"><span>Entry</span><span>${fmtTime(t.entryAt)} · MC ${fmtMc(entryMc)}</span></div>` +
       `<div class="t-row"><span>Close</span><span>${fmtTime(t.closeAt)} · MC ${fmtMc(exitMc)}</span></div>` +
@@ -300,7 +300,7 @@ function bucketTable(title, obj) {
 function renderStats() {
   const s = S.stats;
   document.getElementById('stats').innerHTML =
-    bucketTable('Per venue', s.byVenue) + bucketTable('Per tier', s.byTier) + bucketTable('Per nomor entry', s.byEntryNo);
+    bucketTable('Per kolam (venue)', s.byVenue) + bucketTable('Per alasan exit', s.byExitReason) + bucketTable('Per nomor entry', s.byEntryNo);
 }
 function renderParams() {
   const el = document.getElementById('paramForm');

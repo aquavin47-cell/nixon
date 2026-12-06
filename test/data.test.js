@@ -1,9 +1,9 @@
 // nixon/test/data.test.js — unit check sumber candle CoinGecko vs GeckoTerminal,
-// harga SOL via DexScreener (hemat kredit) + pre-filter m5.
+// harga SOL + data pair via DexScreener (hemat kredit).
 // Tanpa framework, tanpa network: fetcher diganti stub yang merekam URL + header.
 // Dijalankan: npm test (node test/data.test.js).
 import assert from 'node:assert/strict';
-import { DataFeed, TokenRegistry, normalizeCandles, prefilterClassify, pickPair, WSOL_MINT } from '../src/data.js';
+import { DataFeed, TokenRegistry, normalizeCandles, pickPair, WSOL_MINT } from '../src/data.js';
 import { loadConfig } from '../src/config.js';
 
 // Stub fetcher: merekam tiap fetchJson, mengembalikan respons canned.
@@ -23,6 +23,9 @@ class StubFetcher {
     }
     if (url.includes('simple/price')) {
       return { solana: { usd: 61 } };
+    }
+    if (url.includes('token-boosts/latest')) {
+      return [{ chainId: 'solana', tokenAddress: 'LATESTMINT' }];
     }
     if (url.includes('token-boosts')) {
       return [
@@ -142,35 +145,21 @@ await check('harga SOL: DexScreener kosong -> fallback CoinGecko simple/price + 
   assert.equal(cg.headers['x-cg-demo-api-key'], 'TESTKEY123');
 });
 
-// --- pre-filter hemat kredit ---
-check('prefilterClassify: m5 tinggi -> spike, h1 kuat m5 hijau -> trend', () => {
-  assert.equal(prefilterClassify({ m5: 18.5, h1: 40 }, baseCfg), 'spike');
-  assert.equal(prefilterClassify({ m5: 12, h1: 0 }, baseCfg), 'spike');
-  assert.equal(prefilterClassify({ m5: 1.5, h1: 35 }, baseCfg), 'trend');
-  assert.equal(prefilterClassify({ m5: 0, h1: 25 }, baseCfg), 'trend');
-});
-
-check('prefilterClassify: dingin / data hilang -> null (hemat kredit)', () => {
-  assert.equal(prefilterClassify({ m5: 2.5, h1: 5 }, baseCfg), null);
-  assert.equal(prefilterClassify({ m5: -3, h1: 40 }, baseCfg), null);
-  assert.equal(prefilterClassify({ m5: null, h1: null }, baseCfg), null);
-  assert.equal(prefilterClassify(null, baseCfg), null);
-});
-
+// --- data pair DexScreener (pantau harga gratis) ---
 check('pickPair: pairAddress pool candle menang atas likuiditas', () => {
   const pairs = [
     { dexId: 'raydium', pairAddress: 'lain', liquidity: { usd: 99999 } },
-    { dexId: 'pumpswap', pairAddress: 'poolku', liquidity: { usd: 10 } },
+    { dexId: 'pumpfun', pairAddress: 'poolku', liquidity: { usd: 10 } },
   ];
   assert.equal(pickPair(pairs, 'poolku').pairAddress, 'poolku');
-  assert.equal(pickPair(pairs, 'tidak-ada').dexId, 'pumpswap');
+  assert.equal(pickPair(pairs, 'tidak-ada').dexId, 'pumpfun');
   assert.equal(pickPair([], 'poolku'), null);
 });
 
-await check('getPrefilterData: batch DexScreener -> peta m5/h1/MC per mint', async () => {
+await check('getPairData: batch DexScreener -> peta m5/h1/MC per mint', async () => {
   const stub = new StubFetcher();
   const feed = new DataFeed(baseCfg, stub);
-  const data = await feed.getPrefilterData([
+  const data = await feed.getPairData([
     { mint: 'HOTMINT', poolAddress: 'hotpool' },
     { mint: 'COLDMINT', poolAddress: 'coldpool' },
     { mint: 'TRENDMINT', poolAddress: 'trendpool' },
@@ -191,7 +180,7 @@ await check('discovery DexScreener: boosts + profiles, hanya Solana', async () =
   const stub = new StubFetcher();
   const feed = new DataFeed(baseCfg, stub);
   const mints = await feed.getDiscoveryMints();
-  assert.deepEqual(mints, ['BOOSTMINT', 'PROFILEMINT']);
+  assert.deepEqual(mints, ['BOOSTMINT', 'LATESTMINT', 'PROFILEMINT']);
 });
 
 await check('trending halaman 2: parameter page diteruskan', async () => {

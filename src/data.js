@@ -4,10 +4,10 @@
 // (Demo key gratis, 100 req/mnt, 10.000 kredit/bulan, header
 // x-cg-demo-api-key), atau lewat GeckoTerminal keyless bila kosong
 // (~10 req/mnt per IP bersama — rawan 429).
-// Hemat kredit: candle CoinGecko hanya diambil untuk token "panas"
-// (pre-filter DexScreener, lihat prefilterHot) dan token berposisi terbuka;
-// harga SOL dari DexScreener. Aturan: pace antar request, backoff
-// eksponensial saat 429/5xx, jangan dihantam.
+// Hemat kredit (play support MC 20-50K): harga kandidat + posisi dipantau
+// via DexScreener (gratis); candle CoinGecko hanya untuk deteksi support
+// (token masuk band / cache basi / harga dekat support). Aturan: pace antar
+// request, backoff eksponensial saat 429/5xx, jangan dihantam.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class RateLimitedFetcher {
@@ -68,37 +68,13 @@ export function normalizeCandles(ohlcvList) {
 
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
-// Pre-filter hemat kredit: klasifikasikan token dari data DexScreener
-// (rolling m5/h1) sebelum memutuskan mengambil candle CoinGecko (1 kredit).
-// - 'spike': m5 sudah di atas ambang saring — calon jalur spike trigger.
-// - 'trend': h1 kuat dan m5 tidak merah — calon jalur trend trigger.
-// - null: dingin, lewati siklus ini. Data hilang -> dingin (hemat kredit);
-//   saat benar-benar panas, satu fetch candle membawa 300 menit riwayat.
-export function prefilterClassify(pair, cfg) {
-  const m5 = pair?.m5;
-  const h1 = pair?.h1;
-  const spikeAt = cfg.data.prefilter_m5_pct;
-  if (spikeAt != null && Number.isFinite(m5) && m5 >= spikeAt) return 'spike';
-  const t = cfg.trigger || {};
-  if (
-    t.trend_1h_pct != null &&
-    Number.isFinite(h1) &&
-    h1 >= t.trend_1h_pct &&
-    Number.isFinite(m5) &&
-    m5 >= (t.trend_5m_min_pct ?? 0)
-  ) {
-    return 'trend';
-  }
-  return null;
-}
-
 // Pilih pair DexScreener yang mewakili token: utamakan pairAddress yang sama
-// dengan pool candle, lalu PumpSwap, lalu pump.fun, terakhir likuiditas terbesar.
+// dengan pool candle, lalu pump.fun (bonding curve — kolam play ini),
+// terakhir likuiditas terbesar.
 export function pickPair(pairs, poolAddress) {
   if (!Array.isArray(pairs) || !pairs.length) return null;
   return (
     pairs.find((p) => p?.pairAddress && p.pairAddress === poolAddress) ||
-    pairs.find((p) => p?.dexId === 'pumpswap') ||
     pairs.find((p) => p?.dexId === 'pumpfun') ||
     [...pairs].sort((a, b) => (b?.liquidity?.usd || 0) - (a?.liquidity?.usd || 0))[0] ||
     null
@@ -243,9 +219,11 @@ export class DataFeed {
     return out;
   }
 
-  // Pre-filter hemat kredit: peta mint -> { m5, h1, marketCap, priceUsd }
-  // dari DexScreener (rolling). Field null bila pair/data tidak ada.
-  async getPrefilterData(tokens) {
+  // Data pair DexScreener (gratis): peta mint -> { m5, h1, marketCap,
+  // priceUsd, liquidityUsd, volumeH1, dexId }. Field null bila tidak ada.
+  // Dipakai memantau harga posisi (exit) + kandidat (dekat support?) tanpa
+  // membakar kredit candle.
+  async getPairData(tokens) {
     const byMint = await this.getPairsBatch(tokens.map((t) => t.mint));
     const out = new Map();
     for (const t of tokens) {
@@ -254,19 +232,24 @@ export class DataFeed {
       const h1 = Number(pair?.priceChange?.h1);
       const mc = Number(pair?.marketCap ?? pair?.fdv);
       const px = Number(pair?.priceUsd);
+      const liq = Number(pair?.liquidity?.usd);
+      const volH1 = Number(pair?.volume?.h1);
       out.set(t.mint, {
         m5: Number.isFinite(m5) ? m5 : null,
         h1: Number.isFinite(h1) ? h1 : null,
         marketCap: Number.isFinite(mc) && mc > 0 ? mc : null,
         priceUsd: Number.isFinite(px) && px > 0 ? px : null,
+        liquidityUsd: Number.isFinite(liq) ? liq : null,
+        volumeH1: Number.isFinite(volH1) ? volH1 : null,
+        dexId: pair?.dexId || null,
       });
     }
     return out;
   }
 
   // DexScreener: info pair untuk satu mint. Kembalikan { pair, venue } atau null.
-  // Venue: 'pumpswap' bila ada pair PumpSwap (diutamakan — token sudah graduasi),
-  // 'pumpfun' bila hanya ada pair bonding curve. Pair address dipakai untuk candle.
+  // Ada pair PumpSwap = token sudah migrasi (venue 'pumpswap', ditolak filter
+  // play ini). Hanya pair pump.fun = masih bonding curve (venue 'pumpfun').
   async getPair(mint) {
     const j = await this.dexFetcher.fetchJson(
       `${this.cfg.data.dexscreener_base}/latest/dex/tokens/${mint}`,
@@ -300,12 +283,24 @@ export class DataFeed {
     return Array.isArray(j?.data) ? j.data : [];
   }
 
+  // Pool pump.fun (bonding curve) dari on-chain API — discovery UTAMA kolam
+  // MC $20-50K. Trending umum isinya kebanyakan token sudah migrasi.
+  async getPumpfunPools(page = 1) {
+    const j = await this.fetcher.fetchJson(
+      `${this.onchainBase()}/networks/solana/dexes/pump-fun/pools?page=${page}`,
+      'onchain pumpfun pools',
+      this.onchainHeaders(),
+    );
+    return Array.isArray(j?.data) ? j.data : [];
+  }
+
   // Discovery tambahan DexScreener (gratis, tanpa kuota): token yang sedang
   // di-boost + profil token terbaru. Kembalikan daftar mint Solana.
   async getDiscoveryMints() {
     const mints = [];
     const sources = [
       `${this.cfg.data.dexscreener_base}/token-boosts/top/v1`,
+      `${this.cfg.data.dexscreener_base}/token-boosts/latest/v1`,
       `${this.cfg.data.dexscreener_base}/token-profiles/latest/v1`,
     ];
     for (const url of sources) {
@@ -335,6 +330,18 @@ export class DataFeed {
       }
     };
     for (const m of this.cfg.data.watchlist_mints || []) add(m);
+    const pfPages = Math.max(0, this.cfg.data.pumpfun_pages ?? 2);
+    for (let page = 1; page <= pfPages; page++) {
+      try {
+        const pools = await this.getPumpfunPools(page);
+        for (const p of pools) {
+          const base = p?.relationships?.base_token?.data?.id;
+          add(base ? String(base).replace(/^solana_/, '') : null);
+        }
+      } catch (e) {
+        this.lastScreenError = e.message;
+      }
+    }
     const pages = Math.max(1, this.cfg.data.trending_pages ?? 1);
     for (let page = 1; page <= pages; page++) {
       try {
@@ -376,6 +383,7 @@ export class DataFeed {
           pairCreatedAt: pair.pairCreatedAt || null,
           priceUsd: Number(pair.priceUsd || 0),
           liquidityUsd: Number(pair.liquidity?.usd || 0),
+          volumeH1: Number(pair.volume?.h1 || 0),
         };
         const { pass, reasons } = this.checkFilter(info);
         if (pass) {
@@ -391,21 +399,22 @@ export class DataFeed {
     return { candidates, screened: capped.length, rejected };
   }
 
-  // Filter dari rules choomr (tanpa keamanan holder — sengaja tidak dipakai).
-  // - Umur >= 15 menit (hard floor; median observasi 31,8 jam).
-  // - Token pump (mint ...pump): MC USD 5.500-48.000 (core 5.500-30.000).
-  // - Non-pump: tanpa batas MC keras (observasi — keduanya profitabel).
+  // Filter dua kolam play support: (A) bonding curve MC $10-30K,
+  // (B) PumpSwap MC $20-50K. Umur + volume minimum sama untuk keduanya.
   checkFilter(info) {
     const f = this.cfg.filter;
     const reasons = [];
-    if (!(info.ageHours >= f.min_age_hours)) reasons.push('umur<15mnt');
+    const band = info.venue === 'pumpswap'
+      ? { min: f.pumpswap_mc_min_usd, max: f.pumpswap_mc_max_usd }
+      : info.venue === 'pumpfun'
+        ? { min: f.bonding_mc_min_usd, max: f.bonding_mc_max_usd }
+        : null;
+    if (!band) reasons.push('venue-tidak-dikenal');
+    if (!(info.ageHours >= f.min_age_hours)) reasons.push('umur-kurang');
     if (!(info.priceUsd > 0)) reasons.push('harga-0');
     if (!info.poolAddress) reasons.push('tanpa-pool');
-    if (info.isPump) {
-      if (!(info.mcUsd >= f.mc_pump_min_usd && info.mcUsd <= f.mc_pump_max_usd)) {
-        reasons.push('mc-pump-di-luar-band');
-      }
-    }
+    if (band && !(info.mcUsd >= band.min && info.mcUsd <= band.max)) reasons.push('mc-di-luar-band');
+    if (!(info.volumeH1 >= (f.min_volume_h1_usd ?? 0))) reasons.push('volume-kurang');
     return { pass: reasons.length === 0, reasons };
   }
 

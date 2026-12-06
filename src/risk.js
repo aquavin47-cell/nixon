@@ -1,6 +1,6 @@
 // nixon/src/risk.js — batasan risiko + pelacakan modal paper.
-// max_open_positions = 3 adalah ASUMSI (wallet hanya terlihat punya 3 posisi
-// terbuka di akhir window) — bukan observasi. Kalibrasi sebelum live.
+// Play support: maks 3 posisi terbuka, ukuran tetap, total modal terbuka
+// tidak melebihi modal awal.
 export class RiskManager {
   constructor(cfg, { startingCapitalSol = null } = {}) {
     this.cfg = cfg;
@@ -49,6 +49,15 @@ export class RiskManager {
     this.openCount = Math.max(0, this.openCount - 1);
     this.openCapitalSol = Math.max(0, this.openCapitalSol - sizeSol);
     this.tradesToday += 1;
+    this.pnlTodaySol += pnlSol;
+    this.capitalSol += pnlSol;
+    if (this.capitalSol > this.peakCapitalSol) this.peakCapitalSol = this.capitalSol;
+  }
+
+  // Tutup sebagian (TP1): modal + PnL kembali sebagian, posisi tetap terbuka
+  // (openCount tidak berubah). sizeSol = porsi modal awal yang dilepas.
+  onPartialClose(pnlSol, sizeSol = 0) {
+    this.openCapitalSol = Math.max(0, this.openCapitalSol - sizeSol);
     this.pnlTodaySol += pnlSol;
     this.capitalSol += pnlSol;
     if (this.capitalSol > this.peakCapitalSol) this.peakCapitalSol = this.capitalSol;

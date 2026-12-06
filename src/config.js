@@ -13,23 +13,22 @@ const PARAMS_OVERRIDE_PATH = join(ROOT, 'data', 'params.override.json');
 // Disimpan di data/params.override.json (di-gitignore — tidak pernah masuk
 // repo, jadi git pull tidak konflik). Berlaku langsung tanpa restart.
 export const PARAM_DEFS = [
-  { key: 'trigger.rise_pct_5m', label: 'Trigger spike 5 mnt (%)', min: 5, max: 100, step: 1 },
-  { key: 'trigger.trend_1h_pct', label: 'Trigger tren 1 jam (%)', min: 0, max: 200, step: 5 },
-  { key: 'trigger.trend_5m_min_pct', label: 'Trigger tren: 5 mnt min (%)', min: -20, max: 20, step: 1 },
-  { key: 'size.large_1h_rise_pct', label: 'Tier besar: naik 1 jam (%)', min: 10, max: 200, step: 1 },
-  { key: 'size.default_sol', label: 'Size standar (SOL)', min: 0.01, max: 1, step: 0.01 },
-  { key: 'size.large_sol', label: 'Size besar (SOL)', min: 0.01, max: 1, step: 0.01 },
-  { key: 'exit.time_stop_s', label: 'Time-stop (dtk)', min: 10, max: 600, step: 1 },
-  { key: 'exit.runner_min_pnl_pct', label: 'Runner: ambang PnL (%)', min: 5, max: 100, step: 1 },
-  { key: 'exit.runner_time_stop_s', label: 'Runner: time-stop (dtk)', min: 60, max: 1800, step: 1 },
-  { key: 'exit.fast_exit_pct', label: 'Fast exit (%)', min: 10, max: 200, step: 1 },
-  { key: 'exit.fast_exit_window_s', label: 'Fast exit: jendela (dtk)', min: 10, max: 120, step: 1 },
+  { key: 'filter.bonding_mc_min_usd', label: 'Bonding curve MC min (USD)', min: 1000, max: 100000, step: 1000 },
+  { key: 'filter.bonding_mc_max_usd', label: 'Bonding curve MC max (USD)', min: 5000, max: 200000, step: 1000 },
+  { key: 'filter.pumpswap_mc_min_usd', label: 'PumpSwap MC min (USD)', min: 1000, max: 200000, step: 1000 },
+  { key: 'filter.pumpswap_mc_max_usd', label: 'PumpSwap MC max (USD)', min: 5000, max: 500000, step: 1000 },
+  { key: 'filter.min_age_hours', label: 'Umur min (jam)', min: 0, max: 168, step: 0.25 },
+  { key: 'support.min_touches', label: 'Support: sentuhan min', min: 2, max: 6, step: 1 },
+  { key: 'support.min_bounce_pct', label: 'Support: pantulan min (%)', min: 2, max: 50, step: 1 },
+  { key: 'support.entry_max_above_pct', label: 'Entry maks di atas support (%)', min: 0, max: 20, step: 0.5 },
+  { key: 'exit.sl_pct', label: 'Cut loss (%)', min: 3, max: 50, step: 1 },
+  { key: 'exit.tp1_pct', label: 'TP1 jual separuh (%)', min: 5, max: 200, step: 1 },
+  { key: 'exit.tp2_pct', label: 'TP2 jual sisa (%)', min: 10, max: 500, step: 1 },
+  { key: 'exit.trailing_pct', label: 'Trailing setelah TP1 (%)', min: 3, max: 50, step: 1 },
+  { key: 'exit.time_stop_min', label: 'Time-stop (mnt)', min: 10, max: 1440, step: 5 },
+  { key: 'size.default_sol', label: 'Size per trade (SOL)', min: 0.01, max: 1, step: 0.01 },
   { key: 'risk.max_open_positions', label: 'Max posisi terbuka', min: 1, max: 10, step: 1 },
   { key: 'reentry.max_entries_per_mint', label: 'Re-entry maks / mint', min: 1, max: 20, step: 1 },
-  { key: 'filter.mc_pump_min_usd', label: 'MC pump min (USD)', min: 1000, max: 100000, step: 100 },
-  { key: 'filter.mc_pump_max_usd', label: 'MC pump max (USD)', min: 5000, max: 500000, step: 100 },
-  { key: 'filter.min_age_hours', label: 'Umur min (jam)', min: 0, max: 168, step: 0.25 },
-  { key: 'data.prefilter_m5_pct', label: 'Hemat kredit: saring m5 (%)', min: 0, max: 50, step: 1 },
   { key: 'data.screen_interval_min', label: 'Screening tiap (mnt)', min: 5, max: 240, step: 5 },
 ];
 
@@ -64,15 +63,17 @@ export function validateParamsPatch(patch, cfg) {
     applied[key] = v;
   }
   if (cfg) {
-    const minUsd = applied['filter.mc_pump_min_usd'] ?? getParamValue(cfg, 'filter.mc_pump_min_usd');
-    const maxUsd = applied['filter.mc_pump_max_usd'] ?? getParamValue(cfg, 'filter.mc_pump_max_usd');
-    if (Number.isFinite(minUsd) && Number.isFinite(maxUsd) && maxUsd <= minUsd) {
-      errors.push('MC pump max harus di atas MC pump min');
+    for (const venue of ['bonding', 'pumpswap']) {
+      const minUsd = applied[`filter.${venue}_mc_min_usd`] ?? getParamValue(cfg, `filter.${venue}_mc_min_usd`);
+      const maxUsd = applied[`filter.${venue}_mc_max_usd`] ?? getParamValue(cfg, `filter.${venue}_mc_max_usd`);
+      if (Number.isFinite(minUsd) && Number.isFinite(maxUsd) && maxUsd <= minUsd) {
+        errors.push(`MC max ${venue} harus di atas MC min`);
+      }
     }
-    const sizeStd = applied['size.default_sol'] ?? getParamValue(cfg, 'size.default_sol');
-    const sizeLarge = applied['size.large_sol'] ?? getParamValue(cfg, 'size.large_sol');
-    if (Number.isFinite(sizeStd) && Number.isFinite(sizeLarge) && sizeLarge < sizeStd) {
-      errors.push('Size besar tidak boleh lebih kecil dari size standar');
+    const tp1 = applied['exit.tp1_pct'] ?? getParamValue(cfg, 'exit.tp1_pct');
+    const tp2 = applied['exit.tp2_pct'] ?? getParamValue(cfg, 'exit.tp2_pct');
+    if (Number.isFinite(tp1) && Number.isFinite(tp2) && tp2 <= tp1) {
+      errors.push('TP2 harus di atas TP1');
     }
   }
   return { ok: errors.length === 0, errors, applied };
@@ -151,10 +152,6 @@ export function loadConfig() {
   if (process.env.NIXON_SIZE_SOL) {
     const n = parseFloat(process.env.NIXON_SIZE_SOL);
     if (Number.isFinite(n) && n > 0) cfg.size.default_sol = n;
-  }
-  if (process.env.NIXON_SIZE_LARGE_SOL) {
-    const n = parseFloat(process.env.NIXON_SIZE_LARGE_SOL);
-    if (Number.isFinite(n) && n > 0) cfg.size.large_sol = n;
   }
   if (process.env.NIXON_MINIAPP_PORT) {
     const n = parseInt(process.env.NIXON_MINIAPP_PORT, 10);

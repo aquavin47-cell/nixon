@@ -1,5 +1,5 @@
-// nixon/src/morning.js — laporan pagi Telegram: evaluasi 24 jam terakhir +
-// saran perbaikan terhadap perubahan market. Data murni dari file
+// nixon/src/morning.js — laporan pagi Telegram play support: evaluasi
+// 24 jam terakhir + saran perbaikan. Data murni dari file
 // (trades.jsonl + events.jsonl) + watchlist saat ini. Tanpa network.
 // Semua angka memakai format id-ID. Saran bersifat heuristik dan selalu
 // menyebut ukuran sampel — bukan perintah, hanya bahan evaluasi.
@@ -89,6 +89,11 @@ export function generateMorningReport({ cfg, nowMs, trades, events, watchlist })
     const ts = new Date(t.ts).getTime();
     return ts >= win48 && ts < win24;
   });
+  // Posisi = tutup penuh (parsial TP1 bukan posisi terpisah). PnL total
+  // menjumlah semua close termasuk parsial; WR/expectancy per posisi memakai
+  // positionPnlSol pada tutup penuh bila ada.
+  const pos24 = c24.filter((t) => !t.partial);
+  const posPrev = cPrev.filter((t) => !t.partial);
   const ev24 = (events || []).filter((e) => new Date(e.ts).getTime() >= win24);
   const entries24 = ev24.filter((e) => e.type === 'entry').length;
   const feedErrors24 = ev24.filter((e) => e.type === 'feed_error').length;
@@ -99,46 +104,38 @@ export function generateMorningReport({ cfg, nowMs, trades, events, watchlist })
   }
   const screens = ev24.filter((e) => e.type === 'screen');
   const lastScreen = screens.length ? screens[screens.length - 1] : null;
-  const s24 = bucketStats(c24);
-  const sPrev = bucketStats(cPrev);
+  const s24 = bucketStats(pos24.map((t) => ({ ...t, pnlSol: t.positionPnlSol ?? t.pnlSol })));
+  const sPrev = bucketStats(posPrev.map((t) => ({ ...t, pnlSol: t.positionPnlSol ?? t.pnlSol })));
+  const pnl24All = c24.reduce((sum, t) => sum + (t.pnlSol || 0), 0);
   const exits = {};
   for (const t of c24) exits[t.reason || '-'] = (exits[t.reason || '-'] || 0) + 1;
-  const runners = c24.filter((t) => t.extended);
-  const runnerAvg = runners.length
-    ? runners.reduce((s, t) => s + (t.pnlPct || 0), 0) / runners.length
+  const tp1s = c24.filter((t) => t.reason === 'take_profit_1').length;
+  const avgHoldMin = pos24.length
+    ? Math.round(pos24.reduce((s, t) => s + (t.holdMs || 0), 0) / pos24.length / 60000)
     : null;
-  const avgHoldSec = c24.length
-    ? Math.round(c24.reduce((s, t) => s + (t.holdMs || 0), 0) / c24.length / 1000)
-    : null;
-  const trig = cfg?.trigger?.rise_pct_5m ?? 20;
-  const runnerMin = cfg?.exit?.runner_min_pnl_pct ?? 15;
 
   const lines = [];
   lines.push(`📊 Laporan Pagi nixon — ${wibDateStr(new Date(now))} (WIB)`);
   lines.push(`Periode: 24 jam terakhir (vs 24 jam sebelumnya)`);
   lines.push('');
-  if (c24.length) {
-    const prevBit = cPrev.length
-      ? ` (sebelumnya ${cPrev.length}x, WR ${fmtPct(sPrev.winRate, 0)}, PnL ${fmtSigned(sPrev.pnlSol)})`
+  if (pos24.length || c24.length) {
+    const prevBit = posPrev.length
+      ? ` (sebelumnya ${posPrev.length} posisi, WR ${fmtPct(sPrev.winRate, 0)}, PnL ${fmtSigned(sPrev.pnlSol)})`
       : ' (belum ada data pembanding)';
-    lines.push(`Trade: ${c24.length}x${prevBit} · Win ${s24.wins}x / Lose ${c24.length - s24.wins}x · WR ${fmtPct(s24.winRate, 0)}`);
-    lines.push(`PnL: ${fmtSigned(s24.pnlSol)} · Expectancy: ${fmtSigned(s24.expectancyPct, 2, '% / trade')} · Hold rata-rata ${avgHoldSec ?? '-'} dtk`);
+    lines.push(`Posisi tertutup: ${pos24.length}x${prevBit} · Win ${s24.wins}x / Lose ${pos24.length - s24.wins}x · WR ${fmtPct(s24.winRate, 0)}`);
+    lines.push(`PnL: ${fmtSigned(pnl24All)} · Expectancy: ${fmtSigned(s24.expectancyPct, 2, '% / posisi')} · Hold rata-rata ${avgHoldMin ?? '-'} mnt`);
     const exitBit = Object.entries(exits).map(([k, v]) => `${k} ${v}x`).join(', ');
     lines.push(`Exit: ${exitBit || '-'}`);
-    if (runners.length) lines.push(`Runner: ${runners.length}x, rata-rata ${fmtSigned(runnerAvg, 2, '%')}`);
-    for (const g of groupBy(c24, (t) => t.venue || '-')) {
-      lines.push(`- ${g.key}: ${g.n}x (WR ${fmtPct(g.winRate, 0)}, ${fmtSigned(g.pnlSol)})`);
+    if (tp1s) lines.push(`TP1 (jual separuh) tercapai: ${tp1s}x`);
+    for (const g of groupBy(pos24, (t) => t.venue || '-')) {
+      lines.push(`- Kolam ${g.key}: ${g.n} posisi (WR ${fmtPct(g.winRate, 0)}, ${fmtSigned(g.pnlSol)})`);
     }
-    const tiers = groupBy(c24, (t) => t.tier || '-');
-    if (tiers.length > 1) {
-      lines.push(`- Tier: ${tiers.map((g) => `${g.key} ${g.n}x (WR ${fmtPct(g.winRate, 0)}, ${fmtSigned(g.pnlSol)})`).join(' · ')}`);
-    }
-    const byNo = groupBy(c24, (t) => `#${t.entryNo || 1}`);
+    const byNo = groupBy(pos24, (t) => `#${t.entryNo || 1}`);
     if (byNo.length > 1) {
       lines.push(`- Entry#: ${byNo.map((g) => `${g.key} ${g.n}x (WR ${fmtPct(g.winRate, 0)})`).join(' · ')}`);
     }
   } else {
-    lines.push('Trade 24 jam terakhir: 0x — tidak ada trade tertutup.');
+    lines.push('Posisi tertutup 24 jam terakhir: 0x.');
   }
   lines.push(`Entry terpicu: ${entries24}x` + (Object.keys(skips).length
     ? ` · Ditolak: ${Object.entries(skips).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}x`).join(', ')}`
@@ -150,43 +147,24 @@ export function generateMorningReport({ cfg, nowMs, trades, events, watchlist })
   lines.push('');
   lines.push('Evaluasi & saran:');
   const tips = [];
-  if (!c24.length) {
-    tips.push('- Belum ada trade 24 jam terakhir — market sepi, trigger 5 mnt ≥' + trig + '% terlalu ketat, atau watchlist kecil. Pantau 1–2 hari lagi sebelum mengubah apa pun.');
+  if (!pos24.length) {
+    tips.push('- Belum ada posisi tertutup 24 jam terakhir — support di band MC $20-50K jarang terbentuk, market sepi, atau syarat sentuhan/pantulan terlalu ketat. Pantau 1-2 hari lagi sebelum mengubah apa pun.');
   } else {
-    if (c24.length < 5) tips.push(`- Sampel masih kecil (n=${c24.length}) — saran di bawah belum signifikan, jangan ubah parameter hanya dari data ini.`);
-    if (s24.winRate != null && s24.winRate < 45 && c24.length >= 10) {
-      tips.push(`- Win rate ${fmtPct(s24.winRate, 0)} di bawah 50% (n=${c24.length}). Pertimbangkan menaikkan ambang trigger 5 mnt dari ${trig}% ke ${trig + 5}% supaya hanya momentum terkuat yang masuk — uji dulu, jangan langsung live.`);
+    if (pos24.length < 5) tips.push(`- Sampel masih kecil (n=${pos24.length} posisi) — saran di bawah belum signifikan, jangan ubah parameter hanya dari data ini.`);
+    const breaks = pos24.filter((t) => t.reason === 'support_break' || t.reason === 'stop_loss').length;
+    if (pos24.length >= 10 && breaks / pos24.length >= 0.5) {
+      tips.push(`- ${Math.round((100 * breaks) / pos24.length)}% posisi berakhir support jebol/cut loss (n=${pos24.length}) — lantai yang dipilih lemah. Pertimbangkan sentuhan min 3x atau pantulan min lebih besar supaya support lebih teruji.`);
     }
-    if (s24.winRate != null && s24.winRate >= 55 && c24.length >= 10) {
-      tips.push(`- Win rate ${fmtPct(s24.winRate, 0)} bagus (n=${c24.length}) — tidak ada perubahan mendesak, pertahankan parameter.`);
+    const timeStops = pos24.filter((t) => t.reason === 'time_stop').length;
+    if (pos24.length >= 10 && timeStops / pos24.length >= 0.5) {
+      tips.push(`- ${Math.round((100 * timeStops) / pos24.length)}% posisi berakhir time-stop (n=${pos24.length}) — harga tidak bergerak cukup setelah bounce. Pertimbangkan TP1 lebih dekat atau time-stop lebih pendek supaya modal tidak terkunci.`);
     }
-    const losses = c24.length - s24.wins;
-    const tsLosses = c24.filter((t) => (t.pnlSol || 0) < 0 && t.reason === 'time_stop').length;
-    if (losses >= 5 && tsLosses / losses >= 0.6) {
-      tips.push(`- ${Math.round((100 * tsLosses) / losses)}% kekalahan lewat time-stop 60 dtk — posisi sering belum sempat bergerak sebelum ditutup. Bila market sedang lambat, pertimbangkan menguji time-stop lebih panjang atau ambang runner lebih longgar.`);
+    if (s24.winRate != null && s24.winRate >= 55 && pos24.length >= 10) {
+      tips.push(`- Win rate ${fmtPct(s24.winRate, 0)} bagus (n=${pos24.length}) — tidak ada perubahan mendesak, pertahankan parameter.`);
     }
-    if (runners.length) {
-      if (runnerAvg != null && runnerAvg >= 0) tips.push(`- Runner extension menguntungkan (rata-rata ${fmtSigned(runnerAvg, 2, '%')} dari ${runners.length}x) — pertahankan.`);
-      else tips.push(`- Runner extension merugikan (rata-rata ${fmtSigned(runnerAvg, 2, '%')} dari ${runners.length}x) — pertimbangkan menaikkan ambang runner dari +${runnerMin}% atau mempersingkat 600 dtk.`);
-    }
-    const tiers = groupBy(c24, (t) => t.tier || '-');
-    const large = tiers.find((g) => g.key === 'large');
-    const std = tiers.find((g) => g.key === 'standard');
-    if (large && std && large.n >= 3 && std.n >= 3 && large.expectancyPct != null && std.expectancyPct != null) {
-      if (large.expectancyPct < std.expectancyPct - 2) {
-        tips.push(`- Tier besar (0,2 SOL) kalah dari tier standar (expectancy ${fmtSigned(large.expectancyPct, 2, '%')} vs ${fmtSigned(std.expectancyPct, 2, '%')}) — ukuran besar masuk di momentum yang sudah terlalu panas; pertimbangkan menaikkan ambang 1 jam untuk tier besar.`);
-      } else if (large.expectancyPct > std.expectancyPct + 2) {
-        tips.push(`- Tier besar unggul dari tier standar — sizing 2x di momentum kuat bekerja sesuai observasi wallet.`);
-      }
-    }
-    const byNo = groupBy(c24, (t) => `#${t.entryNo || 1}`);
-    const first = byNo.find((g) => g.key === '#1');
-    const later = byNo.filter((g) => g.key !== '#1');
-    if (first && later.length && first.n >= 3 && later.reduce((s, g) => s + g.n, 0) >= 3) {
-      const laterWr = (later.reduce((s, g) => s + g.wins, 0) / later.reduce((s, g) => s + g.n, 0)) * 100;
-      if (laterWr > (first.winRate || 0) + 15) {
-        tips.push(`- Re-entry (#2/#3) lebih bagus dari entry pertama (WR ${fmtPct(laterWr, 0)} vs ${fmtPct(first.winRate, 0)}) — sesuai observasi wallet; biarkan re-entry tetap aktif.`);
-      }
+    if (tp1s >= 3) {
+      const afterTp1 = pos24.filter((t) => ['take_profit_2', 'trailing_stop'].includes(t.reason));
+      tips.push(`- TP1 tercapai ${tp1s}x; ${afterTp1.length} posisi lanjut ke TP2/trailing. Bila sisa posisi sering balik turun, pertimbangkan trailing lebih ketat.`);
     }
   }
   if (feedErrors24 > 0) {
@@ -195,8 +173,8 @@ export function generateMorningReport({ cfg, nowMs, trades, events, watchlist })
   if (skips['modal-terbuka-penuh'] >= 3) {
     tips.push(`- Sering ditolak karena modal terbuka penuh (${skips['modal-terbuka-penuh']}x) — batas max posisi/modal mengikat; entry terlewat saat 3 posisi sedang terbuka.`);
   }
-  if (skips['re-entry-maks-9x'] >= 3 || skips['re-entry-maks'] >= 3) {
-    tips.push(`- Sering mentok batas re-entry (${skips['re-entry-maks-9x'] || skips['re-entry-maks']}x) — pertimbangkan menaikkan batas re-entry per mint bila re-entry terbukti bagus.`);
+  if (skips['re-entry-maks-3x'] >= 3 || skips['re-entry-maks'] >= 3) {
+    tips.push(`- Sering mentok batas re-entry (${skips['re-entry-maks-3x'] || skips['re-entry-maks']}x) — token yang sama berulang kali membentuk support; periksa apakah re-entry-nya memang menguntungkan sebelum menaikkan batas.`);
   }
   if ((watchlist || []).length < 3) {
     tips.push(`- Watchlist kecil (${(watchlist || []).length} token) — peluang entry sedikit; screening mungkin terlalu ketat atau market sedang sepi.`);

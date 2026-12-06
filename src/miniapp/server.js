@@ -25,10 +25,11 @@ function tradeCard(t) {
     symbol: t.symbol ?? '-',
     mint: t.mint ?? null,
     venue: t.venue ?? '-',
-    tier: t.tier ?? '-',
     entryNo: Number.isFinite(t.entryNo) ? t.entryNo : null,
     reason: t.reason ?? '-',
-    extended: !!t.extended,
+    partial: !!t.partial,
+    supportMcUsd: Number.isFinite(t.supportMcUsd) ? Math.round(t.supportMcUsd) : null,
+    touches: Number.isFinite(t.touches) ? t.touches : null,
     entryAt,
     closeAt: t.ts ?? null,
     entryMcUsd: Number.isFinite(t.entryPriceUsd) ? Math.round(t.entryPriceUsd * 1e9) : null,
@@ -49,15 +50,16 @@ const wibDayFmt = new Intl.DateTimeFormat('en-CA', {
 });
 function tradeStats() {
   const closes = readTrades(DATA_DIR).filter((t) => t.event === 'close');
+  const full = closes.filter((t) => !t.partial);
   const s = {
-    totalClosed: closes.length,
+    totalClosed: full.length,
     wins: 0,
     losses: 0,
     totalPnlSol: 0,
     expectancyPct: null,
     winRatePct: null,
+    byExitReason: {},
     byVenue: {},
-    byTier: {},
     byEntryNo: {},
     daily: {},
   };
@@ -69,24 +71,31 @@ function tradeStats() {
     b.winRatePct = +(100 * (b.wins / b.n)).toFixed(1);
     b.pnlSol = +b.pnlSol.toFixed(4);
   };
+  // PnL total + kalender: semua close termasuk parsial TP1.
   for (const t of closes) {
     const pnl = t.pnlSol || 0;
+    s.totalPnlSol += pnl;
+    const day = wibDayFmt.format(new Date(t.ts));
+    const d = s.daily[day] || (s.daily[day] = { n: 0, pnlSol: 0 });
+    if (!t.partial) d.n += 1;
+    d.pnlSol = +(d.pnlSol + pnl).toFixed(4);
+  }
+  // WR/expectancy per POSISI (tutup penuh, PnL total posisi).
+  let pnlPctSum = 0;
+  for (const t of full) {
+    const pnl = t.positionPnlSol ?? t.pnlSol ?? 0;
     const win = pnl >= 0;
     if (win) s.wins += 1;
     else s.losses += 1;
-    s.totalPnlSol += pnl;
+    pnlPctSum += t.entrySolInitial > 0 ? (pnl / t.entrySolInitial) * 100 : (t.pnlPct || 0);
+    bucket(s.byExitReason, t.reason || '-', pnl, win);
     bucket(s.byVenue, t.venue || '-', pnl, win);
-    bucket(s.byTier, t.tier || '-', pnl, win);
-    bucket(s.byEntryNo, t.entryNo >= 3 ? '#3+' : `#${t.entryNo || 1}`, pnl, win);
-    const day = wibDayFmt.format(new Date(t.ts));
-    const d = s.daily[day] || (s.daily[day] = { n: 0, pnlSol: 0 });
-    d.n += 1;
-    d.pnlSol = +(d.pnlSol + pnl).toFixed(4);
+    bucket(s.byEntryNo, `#${t.entryNo || 1}`, pnl, win);
   }
   s.totalPnlSol = +s.totalPnlSol.toFixed(4);
-  if (closes.length) {
-    s.winRatePct = +(100 * (s.wins / closes.length)).toFixed(1);
-    s.expectancyPct = +((s.totalPnlSol / closes.length) * 100).toFixed(2);
+  if (full.length) {
+    s.winRatePct = +(100 * (s.wins / full.length)).toFixed(1);
+    s.expectancyPct = +(pnlPctSum / full.length).toFixed(2);
   }
   return s;
 }

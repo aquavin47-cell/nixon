@@ -57,15 +57,19 @@ export class PaperBroker {
     return { kind: 'paper', mint, symbol, fillPriceUsd: effPrice, tokensReceived: tokens, solSpent: solAmount, feeSol, venue };
   }
 
-  // Jual paper seluruh token posisi: harga efektif membaik-buruk sebesar slippage, potong fee.
-  sell({ mint, symbol, priceUsd, tokens, solUsd, venue = 'pumpswap' }) {
+  // Jual paper sejumlah token (boleh sebagian — TP bertahap): harga efektif
+  // memburuk sebesar slippage, potong fee. Sisa token tetap tercatat.
+  sell({ mint, symbol, priceUsd, tokens, solUsd, venue = 'pumpfun' }) {
     const feeRate = this.feeRateFor(venue);
     const effPrice = priceUsd * (1 - this.slippagePct / 100);
     const usdOut = tokens * effPrice;
     const solOut = (usdOut / solUsd) * (1 - feeRate);
     const feeSol = (usdOut / solUsd) * feeRate;
     this.solBalance += solOut;
-    this.positions.delete(mint);
+    const prev = this.positions.get(mint)?.tokens || 0;
+    const remain = prev - tokens;
+    if (remain > 1e-9) this.positions.set(mint, { tokens: remain, symbol });
+    else this.positions.delete(mint);
     return { kind: 'paper', mint, symbol, fillPriceUsd: effPrice, tokensSold: tokens, solReceived: solOut, feeSol, venue };
   }
 

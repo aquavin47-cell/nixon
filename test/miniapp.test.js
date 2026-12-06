@@ -32,40 +32,42 @@ const stubState = () => ({
     {
       symbol: 'TEST',
       mint: 'TEST11111111111111111111111111111111111pump',
-      venue: 'pumpswap',
-      entryPriceUsd: 0.00002,
-      entrySol: 0.2,
+      venue: 'pumpfun',
+      entryPriceUsd: 0.0000289,
+      entrySol: 0.1,
+      supportMcUsd: 28000,
+      touches: 2,
+      tp1Done: false,
+      remainingFraction: 1,
       tokens: 10000,
       openedAtMs: nowMs - 30_000,
       entryNo: 2,
-      tier: 'large',
-      extended: false,
       currentPriceUsd: 0.000021,
       currentMcUsd: 21000,
       pnlSol: 0.01,
       pnlPct: 5,
       holdMs: 30_000,
-      timeStopMs: 60_000,
+      timeStopMs: 7_200_000,
       remainingMs: 30_000,
     },
   ],
   solUsd: 65,
   config: {
-    trigger: { rise_pct_5m: 20, trend_1h_pct: 25, trend_5m_min_pct: 0 },
-    size: { default_sol: 0.1, large_sol: 0.2, large_1h_rise_pct: 40 },
-    exit: { time_stop_s: 60, runner_time_stop_s: 600, runner_min_pnl_pct: 15, fast_exit_pct: 40, fast_exit_window_s: 30 },
+    filter: { bonding_mc_min_usd: 10000, bonding_mc_max_usd: 30000, pumpswap_mc_min_usd: 20000, pumpswap_mc_max_usd: 50000, min_age_hours: 0.5 },
+    support: { min_touches: 2, min_bounce_pct: 8, entry_max_above_pct: 4 },
+    exit: { sl_pct: 12, tp1_pct: 20, tp2_pct: 45, trailing_pct: 15, time_stop_min: 120 },
+    size: { default_sol: 0.1 },
     risk: { max_open_positions: 3 },
-    filter: { mc_pump_min_usd: 5500, mc_pump_max_usd: 48000, min_age_hours: 0.25 },
-    reentry: { max_entries_per_mint: 9 },
-    data: { prefilter_m5_pct: 12, screen_interval_min: 30 },
+    reentry: { max_entries_per_mint: 3 },
+    data: { screen_interval_min: 30 },
   },
 });
 
 const server = startMiniApp(stubState, 0, () => { stopCalled = true; }, {
   saveParams: (patch) => {
     lastPatch = patch;
-    if (patch['trigger.rise_pct_5m'] != null && patch['trigger.rise_pct_5m'] > 100) {
-      return { ok: false, errors: ['Trigger naik 5 mnt (%): harus 5–100'] };
+    if (patch['exit.tp1_pct'] != null && patch['exit.tp1_pct'] > 200) {
+      return { ok: false, errors: ['TP1 jual separuh (%): harus 5–200'] };
     }
     return { ok: true, errors: [], applied: patch };
   },
@@ -119,9 +121,9 @@ try {
     assert.equal(st.capitalSol, 1.0385);
     assert.equal(st.positions.length, 1);
     assert.equal(st.positions[0].symbol, 'TEST');
-    assert.equal(st.positions[0].tier, 'large');
+    assert.equal(st.positions[0].supportMcUsd, 28000);
     assert.ok(st.stats && typeof st.stats.totalClosed === 'number');
-    assert.ok(st.stats.byVenue && st.stats.byTier && st.stats.byEntryNo);
+    assert.ok(st.stats.byExitReason && st.stats.byVenue && st.stats.byEntryNo);
     assert.ok(st.stats.daily && typeof st.stats.daily === 'object', 'stats.daily untuk kalender PnL');
     for (const [day, d] of Object.entries(st.stats.daily)) {
       assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
@@ -151,27 +153,27 @@ try {
   const pr = await (await fetch(base + '/api/params')).json();
   check('GET /api/params: defs + nilai saat ini', () => {
     assert.ok(Array.isArray(pr.defs) && pr.defs.length >= 10);
-    assert.equal(pr.values['trigger.rise_pct_5m'], 20);
-    assert.equal(pr.values['exit.time_stop_s'], 60);
-    assert.equal(pr.values['filter.mc_pump_max_usd'], 48000);
+    assert.equal(pr.values['exit.tp1_pct'], 20);
+    assert.equal(pr.values['exit.time_stop_min'], 120);
+    assert.equal(pr.values['filter.pumpswap_mc_max_usd'], 50000);
   });
 
   // 7. POST /api/params valid -> 200 + saveParams dipanggil.
   const okRes = await fetch(base + '/api/params', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ 'trigger.rise_pct_5m': 25 }),
+    body: JSON.stringify({ 'exit.tp1_pct': 25 }),
   });
   const okJson = await okRes.json();
   check('POST /api/params valid: 200 + patch tersimpan', () => {
     assert.equal(okRes.status, 200);
     assert.equal(okJson.ok, true);
-    assert.deepEqual(lastPatch, { 'trigger.rise_pct_5m': 25 });
+    assert.deepEqual(lastPatch, { 'exit.tp1_pct': 25 });
   });
 
   // 8. POST /api/params tidak valid -> 400 + errors.
   const badRes = await fetch(base + '/api/params', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ 'trigger.rise_pct_5m': 500 }),
+    body: JSON.stringify({ 'exit.tp1_pct': 500 }),
   });
   const badJson = await badRes.json();
   check('POST /api/params tidak valid: 400 + errors', () => {
