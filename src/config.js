@@ -27,6 +27,8 @@ export const PARAM_DEFS = [
   { key: 'filter.mc_pump_min_usd', label: 'MC pump min (USD)', min: 1000, max: 100000, step: 100 },
   { key: 'filter.mc_pump_max_usd', label: 'MC pump max (USD)', min: 5000, max: 500000, step: 100 },
   { key: 'filter.min_age_hours', label: 'Umur min (jam)', min: 0, max: 168, step: 0.25 },
+  { key: 'data.prefilter_m5_pct', label: 'Hemat kredit: saring m5 (%)', min: 0, max: 50, step: 1 },
+  { key: 'data.screen_interval_min', label: 'Screening tiap (mnt)', min: 5, max: 240, step: 5 },
 ];
 
 export function getParamValue(cfg, key) {

@@ -1,8 +1,13 @@
-// nixon/src/data.js — feed data: DexScreener (screening) + OHLCV candle menit.
+// nixon/src/data.js — feed data: DexScreener (screening + pre-filter +
+// harga SOL, gratis tanpa kuota) + OHLCV candle menit.
 // Candle diambil lewat CoinGecko On-chain API bila COINGECKO_API_KEY diisi
-// (Demo key gratis, 100 req/mnt, header x-cg-demo-api-key), atau lewat
-// GeckoTerminal keyless bila kosong (~10 req/mnt per IP bersama — rawan 429).
-// Aturan: pace antar request, backoff eksponensial saat 429/5xx, jangan dihantam.
+// (Demo key gratis, 100 req/mnt, 10.000 kredit/bulan, header
+// x-cg-demo-api-key), atau lewat GeckoTerminal keyless bila kosong
+// (~10 req/mnt per IP bersama — rawan 429).
+// Hemat kredit: candle CoinGecko hanya diambil untuk token "panas"
+// (pre-filter DexScreener, lihat prefilterHot) dan token berposisi terbuka;
+// harga SOL dari DexScreener. Aturan: pace antar request, backoff
+// eksponensial saat 429/5xx, jangan dihantam.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class RateLimitedFetcher {
@@ -59,6 +64,30 @@ export function normalizeCandles(ohlcvList) {
     }))
     .filter((c) => Number.isFinite(c.c) && c.c > 0)
     .sort((a, b) => a.t - b.t);
+}
+
+export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+
+// Pre-filter hemat kredit: token dianggap "panas" (layak diambil candle-nya
+// lewat CoinGecko) bila perubahan harga rolling 5 menit DexScreener sudah
+// mencapai ambang saring. Data hilang/tidak valid -> dingin (lewati siklus
+// ini, hemat kredit); saat benar-benar panas, satu fetch candle membawa
+// 300 menit riwayat sekaligus, jadi tidak ada baseline yang hilang.
+export function prefilterHot(m5Pct, thresholdPct) {
+  return Number.isFinite(m5Pct) && m5Pct >= thresholdPct;
+}
+
+// Pilih pair DexScreener yang mewakili token: utamakan pairAddress yang sama
+// dengan pool candle, lalu PumpSwap, lalu pump.fun, terakhir likuiditas terbesar.
+export function pickPair(pairs, poolAddress) {
+  if (!Array.isArray(pairs) || !pairs.length) return null;
+  return (
+    pairs.find((p) => p?.pairAddress && p.pairAddress === poolAddress) ||
+    pairs.find((p) => p?.dexId === 'pumpswap') ||
+    pairs.find((p) => p?.dexId === 'pumpfun') ||
+    [...pairs].sort((a, b) => (b?.liquidity?.usd || 0) - (a?.liquidity?.usd || 0))[0] ||
+    null
+  );
 }
 
 export class TokenRegistry {
@@ -132,8 +161,25 @@ export class DataFeed {
       : 'geckoterminal keyless (~10 req/mnt/IP bersama)';
   }
 
+  // Harga SOL/USD (cache 60 dtk). Utama DexScreener (gratis, tanpa kuota):
+  // pair WSOL likuiditas terbesar. Fallback CoinGecko simple/price
+  // (1 kredit — hanya bila DexScreener gagal), lalu harga terakhir/default.
   async getSolUsd() {
     if (Date.now() - this.solUsdAt < 60_000) return this.solUsd;
+    try {
+      const byMint = await this.getPairsBatch([WSOL_MINT]);
+      const cand = (byMint.get(WSOL_MINT) || [])
+        .filter((p) => p?.baseToken?.address === WSOL_MINT)
+        .sort((a, b) => (b?.liquidity?.usd || 0) - (a?.liquidity?.usd || 0));
+      const p = Number(cand[0]?.priceUsd);
+      if (Number.isFinite(p) && p > 0) {
+        this.solUsd = p;
+        this.solUsdAt = Date.now();
+        return this.solUsd;
+      }
+    } catch {
+      // lanjut ke fallback CoinGecko di bawah.
+    }
     try {
       const j = await this.fetcher.fetchJson(
         `${this.cfg.data.coingecko_base}/simple/price?ids=solana&vs_currencies=usd`,
@@ -149,6 +195,42 @@ export class DataFeed {
       // fallback ke harga terakhir / default — jangan matikan bot karena harga SOL.
     }
     return this.solUsd;
+  }
+
+  // DexScreener batch: pair untuk banyak mint sekaligus (maks 30 mint/call,
+  // gratis tanpa kuota). Mengembalikan Map mint -> array pair (baseToken=mint).
+  async getPairsBatch(mints) {
+    const out = new Map();
+    const uniq = [...new Set((mints || []).filter(Boolean))];
+    for (let i = 0; i < uniq.length; i += 30) {
+      const chunk = uniq.slice(i, i + 30);
+      const j = await this.fetcher.fetchJson(
+        `${this.cfg.data.dexscreener_base}/tokens/v1/solana/${chunk.join(',')}`,
+        `dexscreener batch ${chunk.length} mint`,
+      );
+      const pairs = Array.isArray(j) ? j : [];
+      for (const p of pairs) {
+        const mint = p?.baseToken?.address;
+        if (!mint) continue;
+        if (!out.has(mint)) out.set(mint, []);
+        out.get(mint).push(p);
+      }
+    }
+    return out;
+  }
+
+  // Pre-filter hemat kredit: peta mint -> perubahan harga rolling 5 menit (%)
+  // DexScreener untuk token registry. null bila pair/data tidak ada
+  // (dianggap dingin oleh prefilterHot).
+  async getPrefilterM5(tokens) {
+    const byMint = await this.getPairsBatch(tokens.map((t) => t.mint));
+    const out = new Map();
+    for (const t of tokens) {
+      const pair = pickPair(byMint.get(t.mint) || [], t.poolAddress);
+      const m5 = Number(pair?.priceChange?.m5);
+      out.set(t.mint, Number.isFinite(m5) ? m5 : null);
+    }
+    return out;
   }
 
   // DexScreener: info pair untuk satu mint. Kembalikan { pair, venue } atau null.

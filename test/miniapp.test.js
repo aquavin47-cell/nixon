@@ -57,6 +57,7 @@ const stubState = () => ({
     risk: { max_open_positions: 3 },
     filter: { mc_pump_min_usd: 5500, mc_pump_max_usd: 48000, min_age_hours: 0.25 },
     reentry: { max_entries_per_mint: 9 },
+    data: { prefilter_m5_pct: 12, screen_interval_min: 30 },
   },
 });
 

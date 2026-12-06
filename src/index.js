@@ -18,7 +18,7 @@
 // dalam 30 detik setelah entry. Demo memakai langkah 30 detik sehingga exact.
 import { loadConfig, loadEnvFile, validateLiveConfig, env, ROOT_DIR, saveParamsOverride } from './config.js';
 import { resolveRpcUrls } from './rpc.js';
-import { DataFeed } from './data.js';
+import { DataFeed, prefilterHot } from './data.js';
 import {
   closedCandles,
   evaluateTrigger,
@@ -274,6 +274,12 @@ function getState() {
       risk: cfg.risk,
       filter: cfg.filter,
       reentry: cfg.reentry,
+      // Hanya dua field data ini yang diekspos ke Mini App — cfg.data utuh
+      // memuat CoinGecko API key, JANGAN diekspos.
+      data: {
+        prefilter_m5_pct: cfg.data.prefilter_m5_pct,
+        screen_interval_min: cfg.data.screen_interval_min,
+      },
     },
   };
 }
@@ -316,26 +322,53 @@ async function maybeMorningReport() {
 async function runLive() {
   console.log(`[nixon] mode=${MODE()} dry_run=${cfg.DRY_RUN} time-stop=${cfg.exit.time_stop_s}s runner=${cfg.exit.runner_time_stop_s}s fast-exit=+${cfg.exit.fast_exit_pct}%/${cfg.exit.fast_exit_window_s}s max_pos=${cfg.risk.max_open_positions} (ASUMSI)`);
   console.log(`[nixon] data feed: ${feed.onchainSource()}`);
+  if (cfg.data.prefilter_m5_pct != null) {
+    console.log(`[nixon] hemat kredit: candle hanya untuk token panas (DexScreener m5 >= ${cfg.data.prefilter_m5_pct}%) + posisi terbuka, harga SOL via DexScreener, screening tiap ${cfg.data.screen_interval_min} mnt`);
+  }
   if (!cfg.DRY_RUN) {
     console.log(`[nixon] LIVE wallet: ${broker.walletAddress}`);
     console.log('[nixon] PERINGATAN: live BELUM teruji — validasi dulu dengan jumlah kecil. Live hanya PumpSwap; entry bonding curve ditolak.');
   }
-  const screenEveryMs = cfg.data.screen_interval_min * 60_000;
-  const pollMs = cfg.data.poll_interval_s * 1000;
 
   while (!shuttingDown) {
     try {
       risk.rollDay();
       const now = Date.now();
-      if (now - lastScreenAtMs >= screenEveryMs) {
+      // Interval dibaca dari cfg tiap siklus supaya ubahan Mini App
+      // (screening/poll) berlaku langsung tanpa restart.
+      if (now - lastScreenAtMs >= cfg.data.screen_interval_min * 60_000) {
         lastScreenAtMs = now;
         const { candidates, screened, rejected } = await feed.screenCandidates();
         logger.event('screen', { screened, candidates: candidates.map((c) => c.symbol), rejected: rejected.length });
         console.log(`[screen] ${screened} token dicek, ${candidates.length} lolos filter (${candidates.map((c) => c.symbol).join(', ') || '-'})`);
       }
       const solUsd = await feed.getSolUsd();
-      for (const token of feed.registry.all()) {
+      const tokens = feed.registry.all();
+      // Pre-filter hemat kredit: token tanpa posisi hanya diambil candle-nya
+      // (CoinGecko, 1 kredit) bila DexScreener menunjukkan dia panas
+      // (rolling m5 >= ambang). Token dingin dilewati siklus ini — trigger
+      // tidak dievaluasi dari candle basi. Posisi terbuka SELALU di-refresh
+      // supaya exit (time-stop/runner/fast-exit) tidak pernah tertunda.
+      let m5Map = null;
+      const threshold = cfg.data.prefilter_m5_pct;
+      if (threshold != null) {
+        const cold = tokens.filter((t) => !positions.has(t.mint));
+        if (cold.length) {
+          try {
+            m5Map = await feed.getPrefilterM5(cold);
+          } catch (e) {
+            // Pre-filter gagal -> token tanpa posisi dilewati siklus ini
+            // (hemat kredit); posisi terbuka tetap jalan di bawah.
+            logger.event('prefilter_error', { error: e.message });
+            m5Map = new Map();
+          }
+        }
+      }
+      for (const token of tokens) {
         if (shuttingDown) break;
+        if (m5Map && !positions.has(token.mint) && !prefilterHot(m5Map.get(token.mint), threshold)) {
+          continue;
+        }
         try {
           await feed.refreshCandles(token.mint);
         } catch (e) {
@@ -356,7 +389,7 @@ async function runLive() {
       logger.event('loop_error', { error: e.message });
       console.error(`[loop] error: ${e.message}`);
     }
-    await sleep(pollMs);
+    await sleep(cfg.data.poll_interval_s * 1000);
   }
 }
 
