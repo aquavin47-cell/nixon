@@ -79,7 +79,8 @@ try {
   const page = await (await fetch(base + '/')).text();
   check('GET / mengembalikan HTML dashboard', () => {
     assert.match(page, /nixon/);
-    assert.match(page, /Posisi Terbuka/);
+    assert.match(page, /Kalender PnL/);
+    assert.doesNotMatch(page, /<h2>Posisi Terbuka<\/h2>/);
     assert.match(page, /Riwayat Trade/);
     assert.match(page, /Statistik/);
     assert.match(page, /Stop Bot/);
@@ -121,6 +122,11 @@ try {
     assert.equal(st.positions[0].tier, 'large');
     assert.ok(st.stats && typeof st.stats.totalClosed === 'number');
     assert.ok(st.stats.byVenue && st.stats.byTier && st.stats.byEntryNo);
+    assert.ok(st.stats.daily && typeof st.stats.daily === 'object', 'stats.daily untuk kalender PnL');
+    for (const [day, d] of Object.entries(st.stats.daily)) {
+      assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+      assert.ok(typeof d.n === 'number' && typeof d.pnlSol === 'number');
+    }
     assert.equal(st.screenIntervalMin, 15);
     assert.equal(typeof st.nextScreenAtMs, 'number');
     assert.ok(st.nextScreenAtMs > nowMs);

@@ -42,7 +42,11 @@ function tradeCard(t) {
 }
 
 // Agregat statistik dari trades.jsonl (tahan restart bot — dihitung dari file,
-// bukan dari memori proses). Dipakai /api/state.
+// bukan dari memori proses). Dipakai /api/state. daily = PnL + jumlah trade
+// per hari WIB (untuk kalender PnL di dashboard).
+const wibDayFmt = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+});
 function tradeStats() {
   const closes = readTrades(DATA_DIR).filter((t) => t.event === 'close');
   const s = {
@@ -55,6 +59,7 @@ function tradeStats() {
     byVenue: {},
     byTier: {},
     byEntryNo: {},
+    daily: {},
   };
   const bucket = (obj, key, pnl, win) => {
     const b = obj[key] || (obj[key] = { n: 0, wins: 0, pnlSol: 0 });
@@ -73,6 +78,10 @@ function tradeStats() {
     bucket(s.byVenue, t.venue || '-', pnl, win);
     bucket(s.byTier, t.tier || '-', pnl, win);
     bucket(s.byEntryNo, t.entryNo >= 3 ? '#3+' : `#${t.entryNo || 1}`, pnl, win);
+    const day = wibDayFmt.format(new Date(t.ts));
+    const d = s.daily[day] || (s.daily[day] = { n: 0, pnlSol: 0 });
+    d.n += 1;
+    d.pnlSol = +(d.pnlSol + pnl).toFixed(4);
   }
   s.totalPnlSol = +s.totalPnlSol.toFixed(4);
   if (closes.length) {
