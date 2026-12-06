@@ -31,7 +31,7 @@ import {
 } from './strategy.js';
 import { PaperBroker, LiveBroker, LAMPORTS_PER_SOL } from './execution.js';
 import { RiskManager } from './risk.js';
-import { Logger } from './logger.js';
+import { Logger, resolveDataDir } from './logger.js';
 import { TelegramNotifier } from './notify.js';
 import { createMockFeed, DEMO_EXPECTED, DEMO_EXPECTED_SIZE, DEMO_EXPECTED_HOLD_MIN_MS } from './mock.js';
 import { generateMorningReport, readEvents, wibParts } from './morning.js';
@@ -46,7 +46,8 @@ loadEnvFile();
 const cfg = loadConfig();
 globalThis.__NIXON_CFG = cfg;
 
-const logger = new Logger(join(ROOT_DIR, 'data'));
+const DATA_DIR = resolveDataDir(ROOT_DIR);
+const logger = new Logger(DATA_DIR);
 const notify = new TelegramNotifier();
 const risk = new RiskManager(cfg);
 const feed = new DataFeed(cfg);
@@ -297,7 +298,7 @@ async function maybeMorningReport() {
   if (lastMorningReportKey === wibDay) return;
   lastMorningReportKey = wibDay;
   try {
-    const dataDir = join(ROOT_DIR, 'data');
+    const dataDir = DATA_DIR;
     const text = generateMorningReport({
       cfg,
       nowMs: Date.now(),

@@ -3,6 +3,13 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
+// Direktori data: mode DEMO (NIXON_DEMO=1, smoke test npm test) memakai
+// data-demo/ supaya trade/event sintetis TIDAK mencemari data asli
+// (statistik Mini App + laporan pagi). Mode normal tetap data/.
+export function resolveDataDir(rootDir, env = process.env) {
+  return join(rootDir, env.NIXON_DEMO === '1' ? 'data-demo' : 'data');
+}
+
 export class Logger {
   constructor(dataDir) {
     this.dataDir = dataDir;
