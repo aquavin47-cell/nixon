@@ -43,9 +43,7 @@ let capital = cfg.capital_sol, seq = 0;
 async function discover() {
   const urls = [
     'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1',
-    'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=2',
     'https://api.geckoterminal.com/api/v2/networks/solana/dexes/pump-fun/pools?page=1',
-    'https://api.geckoterminal.com/api/v2/networks/solana/dexes/pump-fun/pools?page=2',
     'https://api.geckoterminal.com/api/v2/networks/solana/dexes/pumpswap/pools?page=1',
   ];
   let added = 0;
@@ -60,7 +58,7 @@ async function discover() {
         registry.set(a.address, { mint, name: a.name, fdvUsd: fdv, lastSeen: Date.now() });
       }
     } catch (e) { console.log(`[nixon] discovery gagal: ${e.message}`); }
-    await sleep(2200);
+    await sleep(3200);
   }
   for (const [k, v] of registry) if (Date.now() - v.lastSeen > 12 * 3600e3 && !positions.has(k)) registry.delete(k);
   console.log(`[nixon] screening: registry ${registry.size} token (+${added} baru), posisi ${positions.size}`);
@@ -73,10 +71,16 @@ async function fetchCandles(pool) {
 }
 
 async function poll() {
-  for (const [pool, tok] of registry) {
+  const entries = [...registry.entries()].sort((a, b) => (positions.has(b[0]) ? 1 : 0) - (positions.has(a[0]) ? 1 : 0));
+  let fetched = 0;
+  for (const [pool, tok] of entries) {
+    const isPos = positions.has(pool);
+    if (!isPos && (tok.fdvUsd < cfg.mc_min_usd || tok.fdvUsd > cfg.mc_max_usd)) continue;
+    if (!isPos && fetched >= 25) continue;
+    fetched++;
     let candles;
-    try { candles = await fetchCandles(pool); } catch { await sleep(2200); continue; }
-    await sleep(2200);
+    try { candles = await fetchCandles(pool); } catch { await sleep(3200); continue; }
+    await sleep(3200);
     if (candles.length < 41) continue;
     const last = candles[candles.length - 1];
     const mc = tok.fdvUsd; // FDV screening terakhir; entry dicek ulang dari skala harga
