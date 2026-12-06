@@ -41,24 +41,38 @@ const cooldownUntil = new Map();
 let capital = cfg.capital_sol, seq = 0;
 
 async function discover() {
-  const urls = [
-    'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1',
-    'https://api.geckoterminal.com/api/v2/networks/solana/dexes/pump-fun/pools?page=1',
-    'https://api.geckoterminal.com/api/v2/networks/solana/dexes/pumpswap/pools?page=1',
-  ];
   let added = 0;
-  for (const url of urls) {
+  const meta = new Map();
+  for (const url of [
+    'https://api.dexscreener.com/token-boosts/top/v1',
+    'https://api.dexscreener.com/token-boosts/latest/v1',
+    'https://api.dexscreener.com/token-profiles/latest/v1',
+  ]) {
     try {
-      const d = await getJson(url);
-      for (const p of d.data || []) {
-        const a = p.attributes, fdv = Number(a.fdv_usd || 0);
-        if (fdv < cfg.mc_min_usd * 0.6 || fdv > cfg.mc_max_usd * 1.6) continue;
-        const mint = (p.relationships?.base_token?.data?.id || '').replace(/^solana_/, '');
-        if (!registry.has(a.address)) added++;
-        registry.set(a.address, { mint, name: a.name, fdvUsd: fdv, lastSeen: Date.now() });
+      for (const p of await getJson(url)) {
+        if (p.chainId === 'solana' && p.tokenAddress) meta.set(p.tokenAddress, true);
       }
     } catch (e) { console.log(`[nixon] discovery gagal: ${e.message}`); }
-    await sleep(3200);
+    await sleep(500);
+  }
+  const mints = [...meta.keys()];
+  for (let i = 0; i < mints.length; i += 30) {
+    let pairs = [];
+    try { pairs = await getJson(`https://api.dexscreener.com/tokens/v1/solana/${mints.slice(i, i + 30).join(',')}`); }
+    catch (e) { console.log(`[nixon] discovery batch gagal: ${e.message}`); continue; }
+    const best = new Map();
+    for (const p of pairs || []) {
+      const mint = p.baseToken?.address; if (!mint || !p.pairAddress) continue;
+      const liq = p.liquidity?.usd || 0;
+      if (!best.has(mint) || liq > best.get(mint).liq) best.set(mint, { p, liq });
+    }
+    for (const [mint, { p }] of best) {
+      const fdv = p.marketCap ?? p.fdv ?? 0;
+      if (fdv < cfg.mc_min_usd * 0.6 || fdv > cfg.mc_max_usd * 1.6) continue;
+      if (!registry.has(p.pairAddress)) added++;
+      registry.set(p.pairAddress, { mint, name: `${p.baseToken?.symbol || '?'} / SOL`, fdvUsd: fdv, lastSeen: Date.now() });
+    }
+    await sleep(500);
   }
   for (const [k, v] of registry) if (Date.now() - v.lastSeen > 12 * 3600e3 && !positions.has(k)) registry.delete(k);
   console.log(`[nixon] screening: registry ${registry.size} token (+${added} baru), posisi ${positions.size}`);
@@ -70,17 +84,18 @@ async function fetchCandles(pool) {
     .map((r) => ({ ts: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
 }
 
+let candleFails = 0;
 async function poll() {
   const entries = [...registry.entries()].sort((a, b) => (positions.has(b[0]) ? 1 : 0) - (positions.has(a[0]) ? 1 : 0));
   let fetched = 0;
   for (const [pool, tok] of entries) {
     const isPos = positions.has(pool);
     if (!isPos && (tok.fdvUsd < cfg.mc_min_usd || tok.fdvUsd > cfg.mc_max_usd)) continue;
-    if (!isPos && fetched >= 25) continue;
+    if (!isPos && fetched >= 12) continue;
     fetched++;
     let candles;
-    try { candles = await fetchCandles(pool); } catch { await sleep(3200); continue; }
-    await sleep(3200);
+    try { candles = await fetchCandles(pool); } catch (e) { candleFails++; await sleep(5000); continue; }
+    await sleep(5000);
     if (candles.length < 41) continue;
     const last = candles[candles.length - 1];
     const mc = tok.fdvUsd; // FDV screening terakhir; entry dicek ulang dari skala harga
