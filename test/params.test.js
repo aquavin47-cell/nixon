@@ -25,8 +25,8 @@ const baseCfg = () => ({
   filter: { mc_pump_min_usd: 5500, mc_pump_max_usd: 48000, min_age_hours: 0.25 },
 });
 
-check('PARAM_DEFS memuat 16 parameter yang bisa diubah', () => {
-  assert.equal(PARAM_DEFS.length, 16);
+check('PARAM_DEFS memuat 18 parameter yang bisa diubah', () => {
+  assert.equal(PARAM_DEFS.length, 18);
   assert.ok(PARAM_DEFS.every((d) => d.key && d.label && d.min != null && d.max != null));
   assert.equal(getParamValue(baseCfg(), 'trigger.rise_pct_5m'), 20);
 });

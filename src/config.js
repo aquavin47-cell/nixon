@@ -13,7 +13,9 @@ const PARAMS_OVERRIDE_PATH = join(ROOT, 'data', 'params.override.json');
 // Disimpan di data/params.override.json (di-gitignore — tidak pernah masuk
 // repo, jadi git pull tidak konflik). Berlaku langsung tanpa restart.
 export const PARAM_DEFS = [
-  { key: 'trigger.rise_pct_5m', label: 'Trigger naik 5 mnt (%)', min: 5, max: 100, step: 1 },
+  { key: 'trigger.rise_pct_5m', label: 'Trigger spike 5 mnt (%)', min: 5, max: 100, step: 1 },
+  { key: 'trigger.trend_1h_pct', label: 'Trigger tren 1 jam (%)', min: 0, max: 200, step: 5 },
+  { key: 'trigger.trend_5m_min_pct', label: 'Trigger tren: 5 mnt min (%)', min: -20, max: 20, step: 1 },
   { key: 'size.large_1h_rise_pct', label: 'Tier besar: naik 1 jam (%)', min: 10, max: 200, step: 1 },
   { key: 'size.default_sol', label: 'Size standar (SOL)', min: 0.01, max: 1, step: 0.01 },
   { key: 'size.large_sol', label: 'Size besar (SOL)', min: 0.01, max: 1, step: 0.01 },

@@ -68,13 +68,28 @@ export function normalizeCandles(ohlcvList) {
 
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
-// Pre-filter hemat kredit: token dianggap "panas" (layak diambil candle-nya
-// lewat CoinGecko) bila perubahan harga rolling 5 menit DexScreener sudah
-// mencapai ambang saring. Data hilang/tidak valid -> dingin (lewati siklus
-// ini, hemat kredit); saat benar-benar panas, satu fetch candle membawa
-// 300 menit riwayat sekaligus, jadi tidak ada baseline yang hilang.
-export function prefilterHot(m5Pct, thresholdPct) {
-  return Number.isFinite(m5Pct) && m5Pct >= thresholdPct;
+// Pre-filter hemat kredit: klasifikasikan token dari data DexScreener
+// (rolling m5/h1) sebelum memutuskan mengambil candle CoinGecko (1 kredit).
+// - 'spike': m5 sudah di atas ambang saring — calon jalur spike trigger.
+// - 'trend': h1 kuat dan m5 tidak merah — calon jalur trend trigger.
+// - null: dingin, lewati siklus ini. Data hilang -> dingin (hemat kredit);
+//   saat benar-benar panas, satu fetch candle membawa 300 menit riwayat.
+export function prefilterClassify(pair, cfg) {
+  const m5 = pair?.m5;
+  const h1 = pair?.h1;
+  const spikeAt = cfg.data.prefilter_m5_pct;
+  if (spikeAt != null && Number.isFinite(m5) && m5 >= spikeAt) return 'spike';
+  const t = cfg.trigger || {};
+  if (
+    t.trend_1h_pct != null &&
+    Number.isFinite(h1) &&
+    h1 >= t.trend_1h_pct &&
+    Number.isFinite(m5) &&
+    m5 >= (t.trend_5m_min_pct ?? 0)
+  ) {
+    return 'trend';
+  }
+  return null;
 }
 
 // Pilih pair DexScreener yang mewakili token: utamakan pairAddress yang sama
@@ -98,7 +113,7 @@ export class TokenRegistry {
 
   upsert(info) {
     const prev = this.tokens.get(info.mint) || { candles: [] };
-    const t = { ...prev, ...info };
+    const t = { ...prev, ...info, lastSeenAt: Date.now() };
     if (!Array.isArray(t.candles)) t.candles = [];
     this.tokens.set(info.mint, t);
     return t;
@@ -121,18 +136,27 @@ export class TokenRegistry {
     t.lastCandleAt = t.candles.length ? t.candles[t.candles.length - 1].t : null;
   }
 
-  prune(maxAgeMs = 24 * 3600 * 1000) {
+  // Buang token yang sudah lama tidak lolos screening (12 jam) atau candle
+  // terakhirnya basi (24 jam). Token berposisi terbuka tidak pernah dibuang.
+  prune(protectedMints = new Set(), maxSeenAgeMs = 12 * 3600 * 1000, maxCandleAgeMs = 24 * 3600 * 1000) {
     const now = Date.now();
     for (const [mint, t] of this.tokens) {
-      if (t.lastCandleAt && now - t.lastCandleAt > maxAgeMs) this.tokens.delete(mint);
+      if (protectedMints.has(mint)) continue;
+      const seenStale = t.lastSeenAt && now - t.lastSeenAt > maxSeenAgeMs;
+      const candleStale = t.lastCandleAt && now - t.lastCandleAt > maxCandleAgeMs;
+      if (seenStale || candleStale) this.tokens.delete(mint);
     }
   }
 }
 
 export class DataFeed {
-  constructor(cfg, fetcher = new RateLimitedFetcher({ paceMs: cfg.data.request_pace_ms })) {
+  constructor(cfg, fetcher = null) {
     this.cfg = cfg;
-    this.fetcher = fetcher;
+    this.fetcher = fetcher || new RateLimitedFetcher({ paceMs: cfg.data.request_pace_ms });
+    // DexScreener gratis (300 req/mnt): pace jauh lebih cepat dari CoinGecko
+    // supaya screening banyak mint tidak menahan loop. Stub test (bila
+    // diberikan) dipakai untuk kedua jalur.
+    this.dexFetcher = fetcher || new RateLimitedFetcher({ paceMs: cfg.data.dex_pace_ms ?? 300 });
     this.registry = new TokenRegistry(cfg.data.max_candles);
     this.solUsd = cfg.data.sol_usd_fallback;
     this.solUsdAt = 0;
@@ -204,7 +228,7 @@ export class DataFeed {
     const uniq = [...new Set((mints || []).filter(Boolean))];
     for (let i = 0; i < uniq.length; i += 30) {
       const chunk = uniq.slice(i, i + 30);
-      const j = await this.fetcher.fetchJson(
+      const j = await this.dexFetcher.fetchJson(
         `${this.cfg.data.dexscreener_base}/tokens/v1/solana/${chunk.join(',')}`,
         `dexscreener batch ${chunk.length} mint`,
       );
@@ -219,16 +243,23 @@ export class DataFeed {
     return out;
   }
 
-  // Pre-filter hemat kredit: peta mint -> perubahan harga rolling 5 menit (%)
-  // DexScreener untuk token registry. null bila pair/data tidak ada
-  // (dianggap dingin oleh prefilterHot).
-  async getPrefilterM5(tokens) {
+  // Pre-filter hemat kredit: peta mint -> { m5, h1, marketCap, priceUsd }
+  // dari DexScreener (rolling). Field null bila pair/data tidak ada.
+  async getPrefilterData(tokens) {
     const byMint = await this.getPairsBatch(tokens.map((t) => t.mint));
     const out = new Map();
     for (const t of tokens) {
       const pair = pickPair(byMint.get(t.mint) || [], t.poolAddress);
       const m5 = Number(pair?.priceChange?.m5);
-      out.set(t.mint, Number.isFinite(m5) ? m5 : null);
+      const h1 = Number(pair?.priceChange?.h1);
+      const mc = Number(pair?.marketCap ?? pair?.fdv);
+      const px = Number(pair?.priceUsd);
+      out.set(t.mint, {
+        m5: Number.isFinite(m5) ? m5 : null,
+        h1: Number.isFinite(h1) ? h1 : null,
+        marketCap: Number.isFinite(mc) && mc > 0 ? mc : null,
+        priceUsd: Number.isFinite(px) && px > 0 ? px : null,
+      });
     }
     return out;
   }
@@ -237,7 +268,7 @@ export class DataFeed {
   // Venue: 'pumpswap' bila ada pair PumpSwap (diutamakan — token sudah graduasi),
   // 'pumpfun' bila hanya ada pair bonding curve. Pair address dipakai untuk candle.
   async getPair(mint) {
-    const j = await this.fetcher.fetchJson(
+    const j = await this.dexFetcher.fetchJson(
       `${this.cfg.data.dexscreener_base}/latest/dex/tokens/${mint}`,
       `dexscreener ${mint.slice(0, 8)}`,
     );
@@ -258,46 +289,71 @@ export class DataFeed {
     return normalizeCandles(j?.data?.attributes?.ohlcv_list);
   }
 
-  // On-chain API: pool trending Solana (kandidat discovery v1).
-  async getTrendingPools() {
+  // On-chain API: pool trending Solana (kandidat discovery). 20 pool/halaman;
+  // halaman berikutnya = 1 kredit tambahan per screening.
+  async getTrendingPools(page = 1) {
     const j = await this.fetcher.fetchJson(
-      `${this.onchainBase()}/networks/solana/trending_pools`,
+      `${this.onchainBase()}/networks/solana/trending_pools?page=${page}`,
       'onchain trending',
       this.onchainHeaders(),
     );
     return Array.isArray(j?.data) ? j.data : [];
   }
 
-  // Screening: dari trending pools + watchlist config -> token yang lolos filter.
+  // Discovery tambahan DexScreener (gratis, tanpa kuota): token yang sedang
+  // di-boost + profil token terbaru. Kembalikan daftar mint Solana.
+  async getDiscoveryMints() {
+    const mints = [];
+    const sources = [
+      `${this.cfg.data.dexscreener_base}/token-boosts/top/v1`,
+      `${this.cfg.data.dexscreener_base}/token-profiles/latest/v1`,
+    ];
+    for (const url of sources) {
+      try {
+        const j = await this.dexFetcher.fetchJson(url, 'dexscreener discovery');
+        for (const x of Array.isArray(j) ? j : []) {
+          if (x?.chainId === 'solana' && x?.tokenAddress) mints.push(x.tokenAddress);
+        }
+      } catch (e) {
+        this.lastScreenError = e.message;
+      }
+    }
+    return mints;
+  }
+
+  // Screening: watchlist config + trending pools (beberapa halaman) +
+  // discovery DexScreener (boosts/profiles, gratis) -> token lolos filter.
   // Mengembalikan { candidates, screened, rejected } dengan alasan tiap penolakan.
   async screenCandidates() {
     const solUsd = await this.getSolUsd();
     const seen = new Set();
     const mints = [];
-    for (const m of this.cfg.data.watchlist_mints || []) {
-      if (!seen.has(m)) {
+    const add = (m) => {
+      if (m && !seen.has(m)) {
         seen.add(m);
         mints.push(m);
       }
-    }
-    try {
-      const trending = await this.getTrendingPools();
-      for (const p of trending) {
-        const base = p?.relationships?.base_token?.data?.id;
-        const mint = base ? String(base).replace(/^solana_/, '') : null;
-        if (mint && !seen.has(mint)) {
-          seen.add(mint);
-          mints.push(mint);
+    };
+    for (const m of this.cfg.data.watchlist_mints || []) add(m);
+    const pages = Math.max(1, this.cfg.data.trending_pages ?? 1);
+    for (let page = 1; page <= pages; page++) {
+      try {
+        const trending = await this.getTrendingPools(page);
+        for (const p of trending) {
+          const base = p?.relationships?.base_token?.data?.id;
+          add(base ? String(base).replace(/^solana_/, '') : null);
         }
+      } catch (e) {
+        // Discovery gagal -> lanjut dengan sumber lain; dicatat via events.
+        this.lastScreenError = e.message;
       }
-    } catch (e) {
-      // Discovery gagal -> lanjut dengan watchlist saja; dicatat pemanggil via events.
-      this.lastScreenError = e.message;
     }
+    for (const m of await this.getDiscoveryMints()) add(m);
+    const capped = mints.slice(0, this.cfg.data.screen_max_mints ?? 90);
 
     const candidates = [];
     const rejected = [];
-    for (const mint of mints) {
+    for (const mint of capped) {
       try {
         const found = await this.getPair(mint);
         if (!found) {
@@ -332,7 +388,7 @@ export class DataFeed {
         rejected.push({ mint, reason: `error:${e.message}` });
       }
     }
-    return { candidates, screened: mints.length, rejected };
+    return { candidates, screened: capped.length, rejected };
   }
 
   // Filter dari rules choomr (tanpa keamanan holder — sengaja tidak dipakai).

@@ -3,7 +3,7 @@
 // Tanpa framework, tanpa network: fetcher diganti stub yang merekam URL + header.
 // Dijalankan: npm test (node test/data.test.js).
 import assert from 'node:assert/strict';
-import { DataFeed, normalizeCandles, prefilterHot, pickPair, WSOL_MINT } from '../src/data.js';
+import { DataFeed, TokenRegistry, normalizeCandles, prefilterClassify, pickPair, WSOL_MINT } from '../src/data.js';
 import { loadConfig } from '../src/config.js';
 
 // Stub fetcher: merekam tiap fetchJson, mengembalikan respons canned.
@@ -24,17 +24,28 @@ class StubFetcher {
     if (url.includes('simple/price')) {
       return { solana: { usd: 61 } };
     }
+    if (url.includes('token-boosts')) {
+      return [
+        { chainId: 'solana', tokenAddress: 'BOOSTMINT' },
+        { chainId: 'ethereum', tokenAddress: 'BUKANMINT' },
+      ];
+    }
+    if (url.includes('token-profiles')) {
+      return [{ chainId: 'solana', tokenAddress: 'PROFILEMINT' }];
+    }
     if (url.includes('/tokens/v1/solana/')) {
       if (this.dexEmpty) return [];
       // Batch DexScreener: array pair. WSOL untuk harga SOL; HOTMINT/COLDMINT
       // untuk pre-filter (HOTMINT punya dua pair — yang cocok poolAddress
-      // harus menang walau likuiditasnya lebih kecil).
+      // harus menang walau likuiditasnya lebih kecil). TRENDMINT: m5 kecil
+      // tapi h1 kuat (calon jalur trend).
       return [
         { dexId: 'orca', pairAddress: 'wsolpool', baseToken: { address: WSOL_MINT }, priceUsd: '60', liquidity: { usd: 1000 } },
         { dexId: 'raydium', pairAddress: 'wsolpool2', baseToken: { address: WSOL_MINT }, priceUsd: '59', liquidity: { usd: 500 } },
-        { dexId: 'pumpswap', pairAddress: 'hotpool', baseToken: { address: 'HOTMINT' }, priceUsd: '0.001', priceChange: { m5: 18.5 }, liquidity: { usd: 100 } },
-        { dexId: 'raydium', pairAddress: 'hotpool-lain', baseToken: { address: 'HOTMINT' }, priceUsd: '0.001', priceChange: { m5: 1 }, liquidity: { usd: 99999 } },
-        { dexId: 'pumpfun', pairAddress: 'coldpool', baseToken: { address: 'COLDMINT' }, priceUsd: '0.002', priceChange: { m5: 2.5 }, liquidity: { usd: 100 } },
+        { dexId: 'pumpswap', pairAddress: 'hotpool', baseToken: { address: 'HOTMINT' }, priceUsd: '0.001', priceChange: { m5: 18.5, h1: 40 }, marketCap: 20000, liquidity: { usd: 100 } },
+        { dexId: 'raydium', pairAddress: 'hotpool-lain', baseToken: { address: 'HOTMINT' }, priceUsd: '0.001', priceChange: { m5: 1, h1: 2 }, marketCap: 20000, liquidity: { usd: 99999 } },
+        { dexId: 'pumpfun', pairAddress: 'coldpool', baseToken: { address: 'COLDMINT' }, priceUsd: '0.002', priceChange: { m5: 2.5, h1: 5 }, marketCap: 15000, liquidity: { usd: 100 } },
+        { dexId: 'pumpswap', pairAddress: 'trendpool', baseToken: { address: 'TRENDMINT' }, priceUsd: '0.004', priceChange: { m5: 1.5, h1: 35 }, marketCap: 30000, liquidity: { usd: 100 } },
         { dexId: 'pumpfun', pairAddress: 'nodatapool', baseToken: { address: 'NODATAMINT' }, priceUsd: '0.003', liquidity: { usd: 100 } },
       ];
     }
@@ -132,17 +143,18 @@ await check('harga SOL: DexScreener kosong -> fallback CoinGecko simple/price + 
 });
 
 // --- pre-filter hemat kredit ---
-check('prefilterHot: m5 di atas ambang -> panas, di bawah -> dingin', () => {
-  assert.equal(prefilterHot(18.5, 12), true);
-  assert.equal(prefilterHot(12, 12), true);
-  assert.equal(prefilterHot(2.5, 12), false);
-  assert.equal(prefilterHot(-5, 12), false);
+check('prefilterClassify: m5 tinggi -> spike, h1 kuat m5 hijau -> trend', () => {
+  assert.equal(prefilterClassify({ m5: 18.5, h1: 40 }, baseCfg), 'spike');
+  assert.equal(prefilterClassify({ m5: 12, h1: 0 }, baseCfg), 'spike');
+  assert.equal(prefilterClassify({ m5: 1.5, h1: 35 }, baseCfg), 'trend');
+  assert.equal(prefilterClassify({ m5: 0, h1: 25 }, baseCfg), 'trend');
 });
 
-check('prefilterHot: data hilang/tidak valid -> dingin (hemat kredit)', () => {
-  assert.equal(prefilterHot(null, 12), false);
-  assert.equal(prefilterHot(undefined, 12), false);
-  assert.equal(prefilterHot(NaN, 12), false);
+check('prefilterClassify: dingin / data hilang -> null (hemat kredit)', () => {
+  assert.equal(prefilterClassify({ m5: 2.5, h1: 5 }, baseCfg), null);
+  assert.equal(prefilterClassify({ m5: -3, h1: 40 }, baseCfg), null);
+  assert.equal(prefilterClassify({ m5: null, h1: null }, baseCfg), null);
+  assert.equal(prefilterClassify(null, baseCfg), null);
 });
 
 check('pickPair: pairAddress pool candle menang atas likuiditas', () => {
@@ -155,21 +167,52 @@ check('pickPair: pairAddress pool candle menang atas likuiditas', () => {
   assert.equal(pickPair([], 'poolku'), null);
 });
 
-await check('getPrefilterM5: batch DexScreener -> peta m5 per mint', async () => {
+await check('getPrefilterData: batch DexScreener -> peta m5/h1/MC per mint', async () => {
   const stub = new StubFetcher();
   const feed = new DataFeed(baseCfg, stub);
-  const m5 = await feed.getPrefilterM5([
+  const data = await feed.getPrefilterData([
     { mint: 'HOTMINT', poolAddress: 'hotpool' },
     { mint: 'COLDMINT', poolAddress: 'coldpool' },
+    { mint: 'TRENDMINT', poolAddress: 'trendpool' },
     { mint: 'NODATAMINT', poolAddress: 'nodatapool' },
     { mint: 'HILANGMINT', poolAddress: 'hilangpool' },
   ]);
-  assert.equal(m5.get('HOTMINT'), 18.5);
-  assert.equal(m5.get('COLDMINT'), 2.5);
-  assert.equal(m5.get('NODATAMINT'), null);
-  assert.equal(m5.get('HILANGMINT'), null);
+  assert.equal(data.get('HOTMINT').m5, 18.5);
+  assert.equal(data.get('HOTMINT').marketCap, 20000);
+  assert.equal(data.get('COLDMINT').m5, 2.5);
+  assert.equal(data.get('TRENDMINT').h1, 35);
+  assert.equal(data.get('NODATAMINT').m5, null);
+  assert.equal(data.get('HILANGMINT').m5, null);
   assert.equal(stub.calls.length, 1);
-  assert.ok(stub.calls[0].url.includes('/tokens/v1/solana/HOTMINT,COLDMINT,NODATAMINT,HILANGMINT'));
+  assert.ok(stub.calls[0].url.includes('/tokens/v1/solana/HOTMINT,COLDMINT,TRENDMINT,NODATAMINT,HILANGMINT'));
+});
+
+await check('discovery DexScreener: boosts + profiles, hanya Solana', async () => {
+  const stub = new StubFetcher();
+  const feed = new DataFeed(baseCfg, stub);
+  const mints = await feed.getDiscoveryMints();
+  assert.deepEqual(mints, ['BOOSTMINT', 'PROFILEMINT']);
+});
+
+await check('trending halaman 2: parameter page diteruskan', async () => {
+  const stub = new StubFetcher();
+  const feed = new DataFeed(cfgWithKey('TESTKEY123'), stub);
+  await feed.getTrendingPools(2);
+  assert.ok(stub.calls[0].url.includes('trending_pools?page=2'));
+});
+
+check('registry prune: token basi dibuang, berposisi dilindungi', () => {
+  const reg = new TokenRegistry();
+  reg.upsert({ mint: 'SEGAR', symbol: 'SEGAR' });
+  reg.upsert({ mint: 'BASI', symbol: 'BASI' });
+  reg.upsert({ mint: 'POSISI', symbol: 'POSISI' });
+  const old = Date.now() - 13 * 3600 * 1000;
+  reg.get('BASI').lastSeenAt = old;
+  reg.get('POSISI').lastSeenAt = old;
+  reg.prune(new Set(['POSISI']));
+  assert.ok(reg.get('SEGAR'));
+  assert.equal(reg.get('BASI'), undefined);
+  assert.ok(reg.get('POSISI'));
 });
 
 // --- config: key dibaca dari env COINGECKO_API_KEY ---

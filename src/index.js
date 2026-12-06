@@ -18,7 +18,7 @@
 // dalam 30 detik setelah entry. Demo memakai langkah 30 detik sehingga exact.
 import { loadConfig, loadEnvFile, validateLiveConfig, env, ROOT_DIR, saveParamsOverride } from './config.js';
 import { resolveRpcUrls } from './rpc.js';
-import { DataFeed, prefilterHot } from './data.js';
+import { DataFeed, prefilterClassify } from './data.js';
 import {
   closedCandles,
   evaluateTrigger,
@@ -126,13 +126,13 @@ async function openPosition(token, triggerInfo, nowMs, solUsd) {
   positions.set(token.mint, pos);
   risk.onOpen(sizeSol);
   logger.trade({ event: 'open', mode: MODE(), ...pos, tokens: pos.tokens });
-  logger.event('entry', { mint: token.mint, symbol: token.symbol, sizeSol, tier, entryNo, rise5m: triggerInfo.rise5m, rise1h: triggerInfo.rise1h });
+  logger.event('entry', { mint: token.mint, symbol: token.symbol, sizeSol, tier, entryNo, path: triggerInfo.path || null, rise5m: triggerInfo.rise5m, rise1h: triggerInfo.rise1h });
   // Notifikasi entry MATI secara default (config notify.on_entry=false):
   // Telegram hanya untuk laporan pagi + error kritis, bukan per-trade.
   if (cfg.notify.on_entry !== false) {
     await notify.entry({ symbol: token.symbol, mint: token.mint, mcUsd: token.mcUsd, sizeSol, tier, rise5m: triggerInfo.rise5m, rise1h: triggerInfo.rise1h, venue: token.venue, mode: MODE() });
   }
-  console.log(`[entry] ${token.symbol} #${entryNo} ${sizeSol} SOL (${tier}) @ $${pos.entryPriceUsd.toFixed(6)} (naik 5m ${triggerInfo.rise5m !== null ? triggerInfo.rise5m.toFixed(2) : '?'}%, 1j ${triggerInfo.rise1h !== null ? triggerInfo.rise1h.toFixed(2) : '?'}%)`);
+  console.log(`[entry] ${token.symbol} #${entryNo} ${sizeSol} SOL (${tier}/${triggerInfo.path || '?'}) @ $${pos.entryPriceUsd.toFixed(6)} (naik 5m ${triggerInfo.rise5m !== null ? triggerInfo.rise5m.toFixed(2) : '?'}%, 1j ${triggerInfo.rise1h !== null ? triggerInfo.rise1h.toFixed(2) : '?'}%)`);
   return pos;
 }
 
@@ -183,7 +183,8 @@ async function closePosition(pos, reason, exitPriceUsd, nowMs, solUsd) {
 // Satu tick untuk satu token: evaluasi exit (bila ada posisi) lalu entry (bila tidak).
 // Exit memakai candle TERBARU (boleh candle yang masih berjalan — exit bereaksi
 // ke high/low intra-menit). Entry HANYA memakai candle yang sudah tutup.
-async function tickToken(token, nowMs, solUsd) {
+// pair = data DexScreener terakhir (pre-filter) untuk cek ulang band MC.
+async function tickToken(token, nowMs, solUsd, pair = null) {
   const pos = positions.get(token.mint);
   const last = token.candles[token.candles.length - 1];
   if (!last) return;
@@ -209,6 +210,12 @@ async function tickToken(token, nowMs, solUsd) {
     return;
   }
   if (!risk.canOpen() || risk.dailyLossBreached()) return;
+  // Cek ulang band MC saat entry: info screening bisa basi dan registry
+  // menumpuk kandidat lama. Hanya token pump; MC dari DexScreener terakhir.
+  if (pair?.marketCap && token.isPump) {
+    const f = cfg.filter;
+    if (pair.marketCap < f.mc_pump_min_usd || pair.marketCap > f.mc_pump_max_usd) return;
+  }
   const trig = evaluateTrigger(token, cfg, nowMs);
   if (trig.enter) await openPosition(token, trig, nowMs, solUsd);
 }
@@ -323,7 +330,7 @@ async function runLive() {
   console.log(`[nixon] mode=${MODE()} dry_run=${cfg.DRY_RUN} time-stop=${cfg.exit.time_stop_s}s runner=${cfg.exit.runner_time_stop_s}s fast-exit=+${cfg.exit.fast_exit_pct}%/${cfg.exit.fast_exit_window_s}s max_pos=${cfg.risk.max_open_positions} (ASUMSI)`);
   console.log(`[nixon] data feed: ${feed.onchainSource()}`);
   if (cfg.data.prefilter_m5_pct != null) {
-    console.log(`[nixon] hemat kredit: candle hanya untuk token panas (DexScreener m5 >= ${cfg.data.prefilter_m5_pct}%) + posisi terbuka, harga SOL via DexScreener, screening tiap ${cfg.data.screen_interval_min} mnt`);
+    console.log(`[nixon] hemat kredit: candle hanya token panas (spike m5 >= ${cfg.data.prefilter_m5_pct}% / tren 1j >= ${cfg.trigger.trend_1h_pct}%) + posisi terbuka, harga SOL via DexScreener, screening tiap ${cfg.data.screen_interval_min} mnt (trending ${cfg.data.trending_pages ?? 1} hal + boosts/profiles)`);
   }
   if (!cfg.DRY_RUN) {
     console.log(`[nixon] LIVE wallet: ${broker.walletAddress}`);
@@ -345,29 +352,40 @@ async function runLive() {
       const solUsd = await feed.getSolUsd();
       const tokens = feed.registry.all();
       // Pre-filter hemat kredit: token tanpa posisi hanya diambil candle-nya
-      // (CoinGecko, 1 kredit) bila DexScreener menunjukkan dia panas
-      // (rolling m5 >= ambang). Token dingin dilewati siklus ini — trigger
-      // tidak dievaluasi dari candle basi. Posisi terbuka SELALU di-refresh
-      // supaya exit (time-stop/runner/fast-exit) tidak pernah tertunda.
-      let m5Map = null;
-      const threshold = cfg.data.prefilter_m5_pct;
-      if (threshold != null) {
+      // (CoinGecko, 1 kredit) bila DexScreener mengklasifikasikannya panas:
+      // 'spike' (m5 tinggi, calon lonjakan) atau 'trend' (1j kuat, m5 tidak
+      // merah — calon jalur trend). Token dingin dilewati siklus ini; trigger
+      // tidak dievaluasi dari candle basi. Jalur trend diberi cooldown antar
+      // fetch (default 5 mnt) supaya token bertren lama tidak membakar
+      // kredit tiap menit — entry ke tren berjam-jam tidak butuh presisi
+      // 1 menit. Posisi terbuka SELALU di-refresh supaya exit tidak tertunda.
+      let pairMap = null;
+      if (cfg.data.prefilter_m5_pct != null) {
         const cold = tokens.filter((t) => !positions.has(t.mint));
         if (cold.length) {
           try {
-            m5Map = await feed.getPrefilterM5(cold);
+            pairMap = await feed.getPrefilterData(cold);
           } catch (e) {
             // Pre-filter gagal -> token tanpa posisi dilewati siklus ini
             // (hemat kredit); posisi terbuka tetap jalan di bawah.
             logger.event('prefilter_error', { error: e.message });
-            m5Map = new Map();
+            pairMap = new Map();
           }
         }
       }
+      const trendCooldownMs = (cfg.data.trend_cooldown_min ?? 5) * 60_000;
       for (const token of tokens) {
         if (shuttingDown) break;
-        if (m5Map && !positions.has(token.mint) && !prefilterHot(m5Map.get(token.mint), threshold)) {
-          continue;
+        const pair = pairMap?.get(token.mint) || null;
+        if (pair?.marketCap) token.mcUsd = pair.marketCap;
+        if (pair?.priceUsd) token.priceUsd = pair.priceUsd;
+        if (pairMap && !positions.has(token.mint)) {
+          const cls = prefilterClassify(pair, cfg);
+          if (!cls) continue;
+          if (cls === 'trend') {
+            if (token.lastTrendFetchAt && Date.now() - token.lastTrendFetchAt < trendCooldownMs) continue;
+            token.lastTrendFetchAt = Date.now();
+          }
         }
         try {
           await feed.refreshCandles(token.mint);
@@ -379,9 +397,9 @@ async function runLive() {
           }
           continue;
         }
-        await tickToken(token, Date.now(), solUsd);
+        await tickToken(token, Date.now(), solUsd, pair);
       }
-      feed.registry.prune();
+      feed.registry.prune(new Set(positions.keys()));
       saveState();
       await maybeDailySummary();
       await maybeMorningReport();

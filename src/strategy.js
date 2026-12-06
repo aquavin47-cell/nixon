@@ -44,7 +44,14 @@ export function volumeRatio(candles, windowMin = 15, avgWindowMin = 60) {
 }
 
 // Evaluasi pemicu entry untuk satu token. HANYA candle yang sudah tutup.
-// Kembalikan { enter, rise5m, rise15m, rise1h, volumeRatio, reasons }.
+// Dua jalur (profil entry wallet choomr, 139 buy terukur):
+// - 'spike': naik 5 menit >= rise_pct_5m (lonjakan segar; median entry
+//   bonding-curve wallet 5m +8%, 15m +30%).
+// - 'trend': naik 1 jam >= trend_1h_pct DAN naik 5 menit >= trend_5m_min_pct
+//   (masuk tren yang sudah jalan; median entry wallet 1j +31,5%, 5m +2,85%,
+//   lot besar 1j +41,6% dengan 5m +0,64%). Jalur spike saja hanya menangkap
+//   ~30% entry wallet; gabungan keduanya ~43% (recall in-sample).
+// Kembalikan { enter, path, rise5m, rise15m, rise1h, volumeRatio, reasons }.
 export function evaluateTrigger(token, cfg, nowMs = Date.now()) {
   const t = cfg.trigger;
   const closed = closedCandles(token.candles, nowMs);
@@ -53,11 +60,27 @@ export function evaluateTrigger(token, cfg, nowMs = Date.now()) {
   const rise1h = changePct(closed, 60);
   const vol = volumeRatio(closed, 15, 60);
   const reasons = [];
-  if (rise5m === null) reasons.push('candle-kurang');
-  else if (rise5m < t.rise_pct_5m - 1e-9) {
-    reasons.push(`naik-5m-${rise5m.toFixed(2)}%-kurang-dari-${t.rise_pct_5m}%`);
+  let path = null;
+  if (rise5m === null) {
+    reasons.push('candle-kurang');
+  } else if (rise5m >= t.rise_pct_5m - 1e-9) {
+    path = 'spike';
+  } else if (
+    t.trend_1h_pct != null &&
+    rise1h !== null &&
+    rise1h >= t.trend_1h_pct - 1e-9 &&
+    rise5m >= (t.trend_5m_min_pct ?? 0) - 1e-9
+  ) {
+    path = 'trend';
+  } else {
+    reasons.push(`spike-5m-${rise5m.toFixed(2)}%-kurang-dari-${t.rise_pct_5m}%`);
+    reasons.push(
+      rise1h === null
+        ? 'tren-1j-candle-kurang'
+        : `tren-1j-${rise1h.toFixed(2)}%-5m-${rise5m.toFixed(2)}%-tidak-memenuhi`,
+    );
   }
-  return { enter: reasons.length === 0, rise5m, rise15m, rise1h, volumeRatio: vol, reasons };
+  return { enter: path !== null, path, rise5m, rise15m, rise1h, volumeRatio: vol, reasons };
 }
 
 // Tier ukuran posisi: 'large' bila tren 1-jam kuat (naik 1 jam >= ambang),

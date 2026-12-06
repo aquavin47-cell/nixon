@@ -101,6 +101,23 @@ check('trigger: candle kurang -> TIDAK enter', () => {
   const c = candles(5, 100, 125, 30);
   assert.equal(evaluateTrigger({ candles: c }, cfg, T0 + 6 * MIN).enter, false);
 });
+check('trigger spike: jalur spike terlabeli', () => {
+  const { candles: c, nowMs } = triggerToken(125);
+  assert.equal(evaluateTrigger({ candles: c }, cfg, nowMs).path, 'spike');
+});
+check('trigger tren: 1j +31% & 5m +1,5% -> ENTER jalur trend', () => {
+  const c = seq([...candles(60, 100, 130, 10), ...candles(5, 130, 132, 30)]);
+  const r = evaluateTrigger({ candles: c }, cfg, T0 + 65 * MIN);
+  assert.equal(r.enter, true);
+  assert.equal(r.path, 'trend');
+  assert.ok(r.rise1h >= 25 && r.rise5m >= 0 && r.rise5m < 20);
+});
+check('trigger tren: 1j kuat tapi 5m merah -> TIDAK enter', () => {
+  const c = seq([...candles(60, 100, 135, 10), ...candles(5, 135, 130, 30)]);
+  const r = evaluateTrigger({ candles: c }, cfg, T0 + 65 * MIN);
+  assert.equal(r.enter, false);
+  assert.ok(r.rise1h >= 25 && r.rise5m < 0);
+});
 
 // --- chooseSizeTier ---
 check('tier: naik 1j +45% -> large', () => {

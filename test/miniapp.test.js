@@ -51,7 +51,7 @@ const stubState = () => ({
   ],
   solUsd: 65,
   config: {
-    trigger: { rise_pct_5m: 20 },
+    trigger: { rise_pct_5m: 20, trend_1h_pct: 25, trend_5m_min_pct: 0 },
     size: { default_sol: 0.1, large_sol: 0.2, large_1h_rise_pct: 40 },
     exit: { time_stop_s: 60, runner_time_stop_s: 600, runner_min_pnl_pct: 15, fast_exit_pct: 40, fast_exit_window_s: 30 },
     risk: { max_open_positions: 3 },
