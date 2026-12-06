@@ -14,8 +14,8 @@
   "name": "nixon",
   "scripts": {
     "demo": "NIXON_DEMO=1 node src/index.js",
-    "start": "node src/index.js",
-    "test": "node test/support.test.js && node test/data.test.js && node test/exit.test.js && node test/rpc.test.js && node test/miniapp.test.js && node test/morning.test.js && node test/params.test.js && node test/logger.test.js && NIXON_DEMO=1 node src/index.js"
+    "start": "node src/index.js --nixon",
+    "test": "node test/strategy.test.js && node test/logger.test.js && node src/index.js --demo"
   },
   "type": "module",
   "version": "0.1.0"
