@@ -162,30 +162,6 @@ let lastScreen = Date.now();
 for (;;) {
   await poll().catch((e) => console.log(`[nixon] error ${e.message}`));
   if (Date.now() - lastScreen >= cfg.screen_interval_min * 60000) {
-    startMiniApp(() => ({
-  play: 'momentum', dryRun: cfg.dry_run, config: cfg, capitalSol: +capital.toFixed(4),
-  registrySize: registry.size,
-  positions: [...positions.values()].map((p) => ({ symbol: p.name, supportMcUsd: p.entryMcUsd, touches: p.rsi, pnlPct: null })),
-}), cfg.miniapp_port || 8788, () => process.exit(0), {
-  saveParams: (patch) => {
-    const r = applyParamsPatch(cfg, patch);
-    if (r.ok) { fs.mkdirSync(path.dirname(OVERRIDE), { recursive: true }); fs.writeFileSync(OVERRIDE, JSON.stringify(r.applied)); }
-    return r;
-  },
-});
-let lastMorningDay = '';
-setInterval(async () => {
-  if (!cfg.morning_report) return;
-  const now = new Date();
-  const wib = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
-  const day = wib.toISOString().slice(0, 10);
-  if (wib.getHours() !== 7 || lastMorningDay === day) return;
-  lastMorningDay = day;
-  const closes = readTrades(DATA).filter((t) => t.event === 'close' && Date.now() - new Date(t.ts).getTime() < 24 * 3600e3);
-  const wins = closes.filter((t) => (t.pnlSol || 0) > 0).length;
-  const pnl = closes.reduce((s2, t) => s2 + (t.pnlSol || 0), 0);
-  await notify(`[nixon-momentum] Laporan pagi: ${closes.length} posisi tertutup 24j, menang ${wins}, PnL ${pnl >= 0 ? '+' : ''}${pnl.toFixed(4)} SOL, modal paper ${capital.toFixed(4)} SOL. Sampel ${closes.length} trade.`);
-}, 60000);
 await discover().catch((e) => console.log(`[nixon] error ${e.message}`));
     lastScreen = Date.now();
   }
