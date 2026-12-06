@@ -89,6 +89,10 @@ try {
     assert.match(page, /Ubah Strategi/);
     assert.match(page, /Riwayat Trade/);
     assert.doesNotMatch(page, /Parameter \(read-only\)/);
+    // Form parameter tidak boleh digambar ulang tiap poll 5 detik (angka yang
+    // sedang diketik user tertimpa nilai server sebelum sempat disimpan).
+    assert.match(page, /paramsLoaded/);
+    assert.match(page, /freshParams/);
   });
   check('HTML memakai background + overlay', () => {
     assert.match(page, /data:image\/jpeg;base64,/);
