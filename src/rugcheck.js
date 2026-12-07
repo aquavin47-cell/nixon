@@ -54,7 +54,7 @@ export async function fetchRugCheck(mint) {
       decimals,
     };
   } catch (e) {
-    console.log(`[kureen] rugcheck gagal ${mint.slice(0, 8)}: ${e.message}`);
+    console.log(`[nixon] rugcheck gagal ${mint.slice(0, 8)}: ${e.message}`);
     return null;
   }
 }

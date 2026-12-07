@@ -1,4 +1,4 @@
-// kureen — bot screening kandidat dip token migrasi (ebook Kureen).
+// nixon — bot screening kandidat dip token migrasi (ebook Nixon).
 // Notifikasi Telegram + Mini App. BUKAN trading bot: tidak ada entry/exit,
 // tidak ada wallet, tidak ada kontrol trading.
 import fs from 'node:fs';
@@ -50,7 +50,7 @@ async function discover() {
         for (const l of p.links || []) if (!cur.links.some((x) => x.url === l.url)) cur.links.push(l);
         meta.set(p.tokenAddress, cur);
       }
-    } catch (e) { console.log(`[kureen] discovery gagal: ${e.message}`); }
+    } catch (e) { console.log(`[nixon] discovery gagal: ${e.message}`); }
     await sleep(300);
   }
   return meta;
@@ -63,7 +63,7 @@ async function enrich(meta) {
   for (let i = 0; i < mints.length; i += 30) {
     let pairs = [];
     try { pairs = await getJson(`https://api.dexscreener.com/tokens/v1/solana/${mints.slice(i, i + 30).join(',')}`); }
-    catch (e) { console.log(`[kureen] batch gagal: ${e.message}`); continue; }
+    catch (e) { console.log(`[nixon] batch gagal: ${e.message}`); continue; }
     const best = new Map();
     for (const p of pairs || []) {
       const mint = p.baseToken?.address; if (!mint) continue;
@@ -98,7 +98,7 @@ async function notify(text) {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
   });
-  if (!r.ok) console.log(`[kureen] telegram gagal ${r.status}`);
+  if (!r.ok) console.log(`[nixon] telegram gagal ${r.status}`);
 }
 
 const rpc = makeRpc(cfg);
@@ -172,7 +172,7 @@ async function runOnce() {
     state.candidates = merged;
     saveJson(CAND_FILE, merged);
   }
-  console.log(`[kureen] ${tokens.length} token dicek, ${filtered.length} lolos filter ebook, ${candidates.length} dicek on-chain, ${send.length} kandidat baru dikirim (skor >=${cfg.min_score})`);
+  console.log(`[nixon] ${tokens.length} token dicek, ${filtered.length} lolos filter ebook, ${candidates.length} dicek on-chain, ${send.length} kandidat baru dikirim (skor >=${cfg.min_score})`);
   for (const c of send) {
     await notify(formatReport(c));
     seen[c.token.mint] = Date.now();
@@ -183,7 +183,7 @@ async function runOnce() {
 
 if (DEMO) {
   const mock = {
-    mint: 'DemoKureen111111111111111111111111111111pump', pairAddress: 'DemoPair111',
+    mint: 'DemoNixon111111111111111111111111111111pump', pairAddress: 'DemoPair111',
     name: 'Demo Meme', symbol: 'DEMO', description: 'meme demo',
     links: [{ type: 'twitter', url: 'https://x.com/demo' }, { type: 'telegram', url: 'https://t.me/demo' }],
     mcUsd: 9800, volumeH24Usd: 4200, txnsH24: { buys: 120, sells: 90 }, ageDays: 2.3, venue: 'pumpswap',
@@ -203,11 +203,11 @@ if (DEMO) {
 if (ONCE) {
   // Smoke satu siklus: laporan dicetak, tidak kirim Telegram sungguhan.
   const r = await runOnce();
-  console.log(`[kureen] smoke selesai: ${r.checked} dicek, ${r.filtered} lolos filter, ${r.candidates.length} kandidat on-chain, ${r.sent} laporan (dry print)`);
+  console.log(`[nixon] smoke selesai: ${r.checked} dicek, ${r.filtered} lolos filter, ${r.candidates.length} kandidat on-chain, ${r.sent} laporan (dry print)`);
   process.exit(0);
 }
 
-console.log(`[kureen] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd}, umur ${cfg.age_min_days}-${cfg.age_max_days} hari, skor >=${cfg.min_score}, tiap ${cfg.interval_min} mnt, dedupe ${cfg.dedupe_hours}j`);
+console.log(`[nixon] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd}, umur ${cfg.age_min_days}-${cfg.age_max_days} hari, skor >=${cfg.min_score}, tiap ${cfg.interval_min} mnt, dedupe ${cfg.dedupe_hours}j`);
 startMiniApp({ port: cfg.miniapp_port, getState: () => state });
-await runOnce().catch((e) => console.log(`[kureen] error: ${e.message}`));
-setInterval(() => runOnce().catch((e) => console.log(`[kureen] error: ${e.message}`)), cfg.interval_min * 60000);
+await runOnce().catch((e) => console.log(`[nixon] error: ${e.message}`));
+setInterval(() => runOnce().catch((e) => console.log(`[nixon] error: ${e.message}`)), cfg.interval_min * 60000);

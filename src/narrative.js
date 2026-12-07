@@ -7,7 +7,7 @@ async function statusOf(url) {
   try {
     const r = await fetch(url, {
       method: 'GET', redirect: 'follow',
-      headers: { 'user-agent': 'Mozilla/5.0 (compatible; kureen-screen/1.0)' },
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; nixon-screen/1.0)' },
       signal: AbortSignal.timeout(10000),
     });
     if (r.status === 200) return 'ada';

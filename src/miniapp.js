@@ -1,4 +1,4 @@
-// Mini App kureen (port 8789): daftar kandidat terakhir + skor + checklist,
+// Mini App nixon (port 8789): daftar kandidat terakhir + skor + checklist,
 // status bot. Tanpa kontrol trading — bot ini hanya notifikasi kandidat.
 import http from 'node:http';
 import { scoreBar, fmtUsd, wibTime } from './screen.js';
@@ -32,20 +32,20 @@ export function startMiniApp({ port, getState }) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kureen-screen</title>
+<title>nixon-screen</title>
 <style>
 body{font-family:system-ui,sans-serif;margin:16px;background:#0f1115;color:#e8e8e8}
 .card{background:#1a1d24;border-radius:12px;padding:14px;margin:12px 0}
 .score{font-size:18px}.ca{word-break:break-all;font-size:12px;color:#9aa}
 .muted{color:#9aa;font-size:12px}a{color:#6cb2f5}ul{padding-left:18px}
 </style></head><body>
-<h1>kureen-screen</h1>
+<h1>nixon-screen</h1>
 <p class="muted">Status: ${esc(state.status)} | screening terakhir: ${state.lastRunAt ? esc(wibTime(new Date(state.lastRunAt))) : 'belum'} | dicek: ${state.lastChecked ?? 0} token | kandidat baru: ${state.lastNew ?? 0}</p>
 <p class="muted">Skor dari item otomatis saja; item ⚠️ wajib cek manual. Bukan sinyal beli, bukan bot trading.</p>
 ${cards || '<p>Belum ada kandidat.</p>'}
 </body></html>`);
   });
-  server.on('error', (e) => console.log(`[kureen] miniapp gagal: ${e.message}`));
-  server.listen(port, () => console.log(`[kureen] miniapp listening on :${port}`));
+  server.on('error', (e) => console.log(`[nixon] miniapp gagal: ${e.message}`));
+  server.listen(port, () => console.log(`[nixon] miniapp listening on :${port}`));
   return server;
 }

@@ -1,8 +1,8 @@
-# kureen — screening dip token migrasi (ebook Kureen)
+# nixon — screening dip token migrasi (ebook Nixon)
 
 Bot **notifikasi kandidat** ke Telegram + Mini App. Bukan trading bot: tidak ada
 entry/exit, tidak ada wallet, tidak ada kontrol trading. Fokus hanya filter
-ebook *Panduan Degen Meme Solana* (Kureen), tanpa tambahan strategi lain.
+ebook *Panduan Degen Meme Solana* (Nixon), tanpa tambahan strategi lain.
 
 ## Filter (dari ebook)
 
@@ -97,11 +97,11 @@ Mini App: `http://<host>:8789` — daftar kandidat terakhir + skor + checklist
 pm2:
 
 ```bash
-pm2 start src/index.js --name kureen -- --kureen
+pm2 start src/index.js --name nixon -- --nixon
 pm2 save
 ```
 
-Log berprefix `[kureen]`. Data runtime di `data/` (`seen.json`,
+Log berprefix `[nixon]`. Data runtime di `data/` (`seen.json`,
 `candidates.json`, `registry.json`), tidak masuk git.
 
 Skor dan laporan ini bahan pantau, bukan sinyal beli. Item ⚠️ wajib dicek

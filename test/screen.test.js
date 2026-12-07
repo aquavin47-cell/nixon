@@ -1,4 +1,4 @@
-// Test offline filter/skor/checklist kureen.
+// Test offline filter/skor/checklist nixon.
 import assert from 'node:assert';
 import { passesFilter, buildChecklist, scoreChecklist, formatReport } from '../src/screen.js';
 import { top10FromRugCheck } from '../src/rugcheck.js';
@@ -95,7 +95,7 @@ check('top10FromRugCheck mengeluarkan LP', () => {
 check('format laporan memuat skor, RugCheck, cluster, level pantau, CA', () => {
   const cl = buildChecklist(base, V(), cfg);
   const text = formatReport({ token: base, onchain: goodOc, rug: goodRug, cluster: goodCluster, checklist: cl, score: scoreChecklist(cl) });
-  assert.ok(text.includes('[kureen-screen]'));
+  assert.ok(text.includes('[nixon-screen]'));
   assert.ok(text.includes('10/10'));
   assert.ok(text.includes('RugCheck: skor 5/100'));
   assert.ok(text.includes('Cluster RPC'));

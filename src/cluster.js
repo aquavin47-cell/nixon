@@ -53,7 +53,7 @@ export async function checkClusters(rpc, holders, maxWallets = 6) {
       const f = await firstFundingSource(rpc, h.owner);
       results.push({ owner: h.owner, pct: h.pct || 0, ...f });
     } catch (e) {
-      console.log(`[kureen] cluster gagal ${h.owner.slice(0, 8)}: ${e.message}`);
+      console.log(`[nixon] cluster gagal ${h.owner.slice(0, 8)}: ${e.message}`);
       results.push({ owner: h.owner, pct: h.pct || 0, source: null, fresh: null, sigCount: null, error: true });
     }
   }

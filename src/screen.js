@@ -1,5 +1,5 @@
-// Logika murni screening kureen: filter, checklist ebook, skor, format laporan.
-// Fokus HANYA filter ebook Kureen (dip token migrasi + verifikasi manual).
+// Logika murni screening nixon: filter, checklist ebook, skor, format laporan.
+// Fokus HANYA filter ebook Nixon (dip token migrasi + verifikasi manual).
 // Sumber verifikasi: DexScreener, RPC Solana, RugCheck, cluster sumber dana,
 // proxy keberadaan akun X/website. Item yang tidak bisa diverifikasi otomatis
 // berstatus "belum" (belum terverifikasi — cek manual), tidak dikarang lolos.
@@ -191,7 +191,7 @@ export function formatReport(c) {
   const s = socialsOf(t);
   const oc = c.onchain || {};
   const lines = [];
-  lines.push(`[kureen-screen] Kandidat dip token migrasi`);
+  lines.push(`[nixon-screen] Kandidat dip token migrasi`);
   lines.push(`${t.name} (${t.symbol})`);
   lines.push(`Skor pantau: ${c.score}/10 ${scoreBar(c.score)}`);
   lines.push(`MC ${fmtUsd(t.mcUsd)} | umur pair ${t.ageDays != null ? t.ageDays.toFixed(1) + ' hari' : '?'} | volume 24j ${fmtUsd(t.volumeH24Usd)}`);

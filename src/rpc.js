@@ -48,7 +48,7 @@ export function makeRpc(cfg) {
         freezeRevoked: info.freezeAuthority == null,
       };
     } catch (e) {
-      console.log(`[kureen] rpc mint gagal ${mint.slice(0, 8)}: ${e.message}`);
+      console.log(`[nixon] rpc mint gagal ${mint.slice(0, 8)}: ${e.message}`);
       return { mintRevoked: null, freezeRevoked: null };
     }
   }
@@ -84,7 +84,7 @@ export function makeRpc(cfg) {
         lpSeparated,
       };
     } catch (e) {
-      console.log(`[kureen] rpc holder gagal ${mint.slice(0, 8)}: ${e.message}`);
+      console.log(`[nixon] rpc holder gagal ${mint.slice(0, 8)}: ${e.message}`);
       return { top10Pct: null, top1Pct: null, lpSeparated: false };
     }
   }

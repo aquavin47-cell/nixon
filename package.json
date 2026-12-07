@@ -1,5 +1,5 @@
 {
-  "description": "Bot screening kandidat dip token migrasi (ebook Kureen): skor 1-10, notifikasi Telegram, Mini App. Bukan trading bot.",
+  "description": "Bot screening kandidat dip token migrasi (ebook Nixon): skor 1-10, notifikasi Telegram, Mini App. Bukan trading bot.",
   "engines": {
     "node": ">=22"
   },
