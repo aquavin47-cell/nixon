@@ -38,9 +38,9 @@ export function startMiniApp({ port, getState }) {
         <p>Size ${p.sizeSol} SOL, sisa ${Math.round(p.remainingFraction * 100)}%${p.tp1Done ? ' (TP1 kena, runner)' : ''} | PnL berjalan ${pnlPct == null ? '?' : (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + '%'}</p>
         <p class="ca">${esc(p.mint)}</p><p class="muted">entry ${esc(wibTime(new Date(p.entryAt)))}</p></section>`;
     }).join('');
-    const histRows = (paper.history || []).map((t) => t.event === 'entry'
+    const histRows = (paper.history || []).filter((t) => t && (t.event === 'entry' || t.event === 'exit') && t.name).map((t) => t.event === 'entry'
       ? `<li>ENTRY ${esc(t.name)} (${esc(t.symbol)}) ${t.sizeSol} SOL, MC ${fmtUsd(t.mcUsd)}, skor ${t.score}/10 — ${esc(wibTime(new Date(t.at)))}</li>`
-      : `<li>EXIT ${esc(t.name)} (${esc(t.symbol)}) ${esc(t.reason)} PnL ${t.pnlSol >= 0 ? '+' : ''}${t.pnlSol.toFixed(4)} SOL (${t.pnlPct >= 0 ? '+' : ''}${t.pnlPct.toFixed(1)}%) — ${esc(wibTime(new Date(t.at)))}</li>`).join('');
+      : `<li>EXIT ${esc(t.name)} (${esc(t.symbol)}) ${esc(t.reason)} PnL ${(t.pnlSol ?? 0) >= 0 ? '+' : ''}${(t.pnlSol ?? 0).toFixed(4)} SOL (${(t.pnlPct ?? 0) >= 0 ? '+' : ''}${(t.pnlPct ?? 0).toFixed(1)}%) — ${esc(wibTime(new Date(t.at)))}</li>`).join('');
     const paperHtml = paper.enabled ? `<h2>Paper trading</h2>
 <p class="muted">Modal/ekuitas: ${paper.equitySol != null ? paper.equitySol.toFixed(4) : '?'} SOL | kas: ${paper.cashSol != null ? paper.cashSol.toFixed(4) : '?'} SOL | posisi terbuka: ${(paper.positions || []).length}</p>
 <p class="muted">Tutup: ${stats.closed ?? 0} | win rate: ${stats.winRatePct == null ? '-' : stats.winRatePct.toFixed(0) + '%'} | expectancy: ${stats.expectancyPct == null ? '-' : (stats.expectancyPct >= 0 ? '+' : '') + stats.expectancyPct.toFixed(2) + '%/trade'} | PnL total: ${stats.totalPnlSol == null ? '-' : (stats.totalPnlSol >= 0 ? '+' : '') + stats.totalPnlSol.toFixed(4) + ' SOL'}</p>
