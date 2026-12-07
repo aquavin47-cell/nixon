@@ -13,6 +13,7 @@ import { fetchCandles15m } from './candles.js';
 import { makeRpc } from './rpc.js';
 import { startMiniApp } from './miniapp.js';
 import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats } from './paper.js';
+import { startTelegramBot } from './telegram.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -26,6 +27,7 @@ const CAND_FILE = path.join(ROOT, 'data', 'candidates.json');
 const REGISTRY_FILE = path.join(ROOT, 'data', 'registry.json');
 const POSITIONS_FILE = path.join(ROOT, 'data', 'positions.json');
 const TRADES_FILE = path.join(ROOT, 'data', 'trades.jsonl');
+const TG_OFFSET_FILE = path.join(ROOT, 'data', 'telegram-offset.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const state = { status: 'mulai', lastRunAt: null, lastChecked: 0, lastNew: 0, candidates: loadJson(CAND_FILE, []) };
@@ -195,6 +197,43 @@ async function paperEntries(send) {
   savePaper();
 }
 
+
+// Pipeline analisis satu token — sama untuk screening berkala dan cek CA
+// interaktif: RugCheck, RPC mint/freeze + Top10, cluster sumber dana,
+// proxy narasi, candle tangga, cek rug 30 detik, checklist, skor.
+async function analyzeToken(t, { allowCluster = true } = {}) {
+  const rug = await fetchRugCheck(t.mint);
+  const rpcCheck = await rpc.checkToken(t.mint, t.pairAddress);
+  const rugTop = top10FromRugCheck(rug, t.pairAddress);
+  const onchain = {
+    mintRevoked: rpcCheck.mintRevoked ?? rug?.mintRevoked ?? null,
+    freezeRevoked: rpcCheck.freezeRevoked ?? rug?.freezeRevoked ?? null,
+    top10Pct: rugTop.top10Pct ?? rpcCheck.top10Pct,
+    top1Pct: rugTop.top1Pct ?? rpcCheck.top1Pct,
+    lpSeparated: rugTop.top10Pct != null ? rugTop.lpSeparated : rpcCheck.lpSeparated,
+  };
+  let cluster = null;
+  const clusterChecked = allowCluster && rugTop.holders.length > 0;
+  if (clusterChecked) {
+    cluster = await checkClusters(rpc, rugTop.holders, cfg.cluster_wallets).catch(() => null);
+  }
+  const narrative = await checkNarrative(socialsOf(t));
+  const candles = await fetchCandles15m(t.pairAddress).catch(() => null);
+  const rug30 = evaluateRugFlags(t, { onchain, rug, cluster, candles }, cfg);
+  const checklist = buildChecklist(t, { onchain, rug, cluster, narrative, rug30 }, cfg);
+  const score = scoreChecklist(checklist, rug30);
+  return { token: t, onchain, rug, cluster, narrative, rug30, checklist, score, foundAt: Date.now(), clusterChecked };
+}
+
+// Cek CA interaktif: pair DexScreener likuiditas terbaik, lalu pipeline sama.
+// Token di luar band filter tetap dianalisis; verdict menandai yang gagal.
+async function checkCA(ca) {
+  const tokens = await enrich(new Map([[ca, { description: '', links: [] }]]));
+  const t = tokens.find((x) => x.mint === ca);
+  if (!t) return null;
+  return analyzeToken(t, { allowCluster: true });
+}
+
 async function runOnce() {
   const meta = mergeRegistry(await discover());
   const tokens = await enrich(meta);
@@ -205,35 +244,14 @@ async function runOnce() {
   const toCheck = filtered.slice(0, cfg.max_onchain_checks_per_cycle);
 
   const seen = loadJson(SEEN_FILE, {});
-  const cutoff = Date.now() - cfg.dedupe_hours * 3600e3;
   const candidates = [];
   let clusterChecks = 0;
   for (const t of toCheck) {
-    // RugCheck dulu (top holder + owner, dev, LP, insider), RPC untuk
-    // mint/freeze + fallback Top10, cluster sumber dana untuk kandidat
-    // teratas saja (hemat kuota RPC), proxy keberadaan akun X/website.
-    const rug = await fetchRugCheck(t.mint);
-    const rpcCheck = await rpc.checkToken(t.mint, t.pairAddress);
-    const rugTop = top10FromRugCheck(rug, t.pairAddress);
-    const onchain = {
-      mintRevoked: rpcCheck.mintRevoked ?? rug?.mintRevoked ?? null,
-      freezeRevoked: rpcCheck.freezeRevoked ?? rug?.freezeRevoked ?? null,
-      top10Pct: rugTop.top10Pct ?? rpcCheck.top10Pct,
-      top1Pct: rugTop.top1Pct ?? rpcCheck.top1Pct,
-      lpSeparated: rugTop.top10Pct != null ? rugTop.lpSeparated : rpcCheck.lpSeparated,
-    };
-    let cluster = null;
-    if (clusterChecks < cfg.max_cluster_checks_per_cycle && rugTop.holders.length) {
-      clusterChecks++;
-      cluster = await checkClusters(rpc, rugTop.holders, cfg.cluster_wallets).catch(() => null);
-    }
-    const narrative = await checkNarrative(socialsOf(t));
-    const candles = await fetchCandles15m(t.pairAddress).catch(() => null);
+    const allowCluster = clusterChecks < cfg.max_cluster_checks_per_cycle;
+    const c = await analyzeToken(t, { allowCluster });
+    if (c.clusterChecked) clusterChecks++;
+    candidates.push(c);
     await sleep(1200); // jeda GeckoTerminal antar kandidat
-    const rug30 = evaluateRugFlags(t, { onchain, rug, cluster, candles }, cfg);
-    const checklist = buildChecklist(t, { onchain, rug, cluster, narrative, rug30 }, cfg);
-    const score = scoreChecklist(checklist, rug30);
-    candidates.push({ token: t, onchain, rug, cluster, narrative, rug30, checklist, score, foundAt: Date.now() });
   }
   candidates.sort((a, b) => b.score - a.score);
   const fresh = candidates.filter((c) => (c.score >= cfg.min_score || c.rug30?.skip) && !(seen[c.token.mint] > cutoff));
@@ -291,5 +309,10 @@ console.log(`[nixon] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd},
 if (cfg.paper_enabled) console.log(`[nixon-paper] aktif: size ${cfg.paper_size_sol} SOL, maks ${cfg.paper_max_positions} posisi, kas ${paper.cashSol.toFixed(4)} SOL, posisi terbuka ${paper.positions.length}`);
 refreshPaperState();
 startMiniApp({ port: cfg.miniapp_port, getState: () => state });
+startTelegramBot({
+  token: process.env.TELEGRAM_BOT_TOKEN, chatId: process.env.TELEGRAM_CHAT_ID,
+  offsetFile: TG_OFFSET_FILE,
+  handlers: { checkCA, getStatus: () => state, getPaper: () => state.paper, cfg },
+});
 await runOnce().catch((e) => console.log(`[nixon] error: ${e.message}`));
 setInterval(() => runOnce().catch((e) => console.log(`[nixon] error: ${e.message}`)), cfg.interval_min * 60000);

@@ -129,6 +129,22 @@ Log berprefix `[nixon]`. Data runtime di `data/` (`seen.json`,
 Skor dan laporan ini bahan pantau, bukan sinyal beli. Item ⚠️ wajib dicek
 manual sebelum keputusan apa pun.
 
+## Menu Telegram interaktif
+
+Bot yang sama melayani menu interaktif (polling `getUpdates`, satu proses,
+offset persisten di `data/telegram-offset.json` agar restart tidak memproses
+ulang). Hanya chat `TELEGRAM_CHAT_ID` di `.env` yang dilayani; chat lain
+diabaikan.
+
+- `/start` atau `/menu` — sambutan + tombol inline:
+  🔎 Cek CA · 📊 Status bot · 📈 Posisi paper · ❓ Bantuan
+- Kirim CA langsung kapan pun, atau `/cek <CA>` — token dianalisis dengan
+  pipeline yang sama dengan screening (filter ebook, checklist, RugCheck,
+  cluster, narasi, candle tangga, cek rug 30 detik, skor 1–10, label SKIP
+  bila ≥2 red flag). Token di luar band tetap dianalisis dan verdict-nya
+  menandai bagian filter yang gagal.
+- `/status`, `/posisi`, `/bantuan` — jalan pintas teks untuk menu yang sama.
+
 ## Paper trading
 
 Kandidat yang lolos filter ebook dan skor >= `min_score` (default 5)

@@ -8,7 +8,7 @@
   "scripts": {
     "demo": "node src/index.js --demo",
     "start": "node src/index.js --nixon",
-    "test": "node test/screen.test.js && node test/paper.test.js && node test/rug.test.js && node src/index.js --demo"
+    "test": "node test/screen.test.js && node test/paper.test.js && node test/rug.test.js && node test/telegram.test.js && node src/index.js --demo"
   },
   "type": "module",
   "version": "0.1.0"
