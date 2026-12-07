@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const ICON = { lolos: '✅', gagal: '❌', belum: '⚠️' };
 
 export function startMiniApp({ port, getState }) {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer((req, res) => { try {
     const state = getState();
     if (req.url === '/api/state') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -63,7 +63,7 @@ ${paperHtml}
 <h2>Kandidat screening</h2>
 ${cards || '<p>Belum ada kandidat.</p>'}
 </body></html>`);
-  });
+  } catch (e) { console.log(`[nixon] miniapp error: ${e.stack || e.message}`); res.writeHead(500, {'content-type':'text/plain'}); res.end('miniapp error: '+e.message); } });
   server.on('error', (e) => console.log(`[nixon] miniapp gagal: ${e.message}`));
   server.listen(port, () => console.log(`[nixon] miniapp listening on :${port}`));
   return server;
