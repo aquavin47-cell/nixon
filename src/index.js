@@ -1,6 +1,6 @@
-// nixon — bot screening kandidat dip token migrasi (ebook Nixon).
-// Notifikasi Telegram + Mini App. BUKAN trading bot: tidak ada entry/exit,
-// tidak ada wallet, tidak ada kontrol trading.
+// nixon — bot screening kandidat dip token migrasi (ebook Nixon) +
+// paper trading dari kandidat yang lolos. Notifikasi Telegram + Mini App.
+// Paper saja: tidak ada wallet, tidak ada uang asli.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { checkClusters } from './cluster.js';
 import { checkNarrative } from './narrative.js';
 import { makeRpc } from './rpc.js';
 import { startMiniApp } from './miniapp.js';
+import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats } from './paper.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -21,6 +22,8 @@ const ONCE = process.argv.includes('--once');
 const SEEN_FILE = path.join(ROOT, 'data', 'seen.json');
 const CAND_FILE = path.join(ROOT, 'data', 'candidates.json');
 const REGISTRY_FILE = path.join(ROOT, 'data', 'registry.json');
+const POSITIONS_FILE = path.join(ROOT, 'data', 'positions.json');
+const TRADES_FILE = path.join(ROOT, 'data', 'trades.jsonl');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const state = { status: 'mulai', lastRunAt: null, lastChecked: 0, lastNew: 0, candidates: loadJson(CAND_FILE, []) };
@@ -80,6 +83,7 @@ async function enrich(meta) {
         name: p.baseToken?.name || '?', symbol: p.baseToken?.symbol || '?',
         description: m.description, links,
         mcUsd: p.marketCap ?? p.fdv ?? 0,
+        priceUsd: p.priceUsd ? Number(p.priceUsd) : null,
         volumeH24Usd: p.volume?.h24 ?? 0,
         txnsH24: { buys: p.txns?.h24?.buys ?? null, sells: p.txns?.h24?.sells ?? null },
         ageDays: p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 86400e3 : null,
@@ -123,9 +127,73 @@ function mergeRegistry(meta) {
   return new Map(entries.map(([mint, v]) => [mint, { description: v.description || '', links: v.links || [] }]));
 }
 
+// --- Paper trading: posisi + kas persisten, catatan trades.jsonl ---
+const paper = loadJson(POSITIONS_FILE, null) || { cashSol: cfg.paper_capital_sol, positions: [], nextId: 1 };
+function savePaper() { saveJson(POSITIONS_FILE, paper); }
+function loadTrades() {
+  try { return fs.readFileSync(TRADES_FILE, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); }
+  catch { return []; }
+}
+function logTrade(rec) {
+  fs.mkdirSync(path.dirname(TRADES_FILE), { recursive: true });
+  fs.appendFileSync(TRADES_FILE, JSON.stringify(rec) + '\n');
+}
+const REASON_LABEL = { tp1: 'TP1 +40% (jual separuh)', runner_tp: 'runner TP +200%', breakeven: 'kembali ke entry setelah TP1 (impas)', sl: 'SL -25%', mc_floor: 'MC jebol < $6.000', time_stop: 'time-stop 4 hari' };
+function refreshPaperState() {
+  const trades = loadTrades();
+  state.paper = {
+    enabled: cfg.paper_enabled, cashSol: paper.cashSol, equitySol: equitySol(paper, cfg),
+    positions: paper.positions, stats: paperStats(trades),
+    history: trades.slice(-20).reverse(),
+  };
+}
+
+async function monitorPaper(tokens) {
+  if (!cfg.paper_enabled || !paper.positions.length) return;
+  const byMint = new Map(tokens.map((t) => [t.mint, t]));
+  const missing = paper.positions.filter((p) => !byMint.has(p.mint)).map((p) => p.mint);
+  if (missing.length) {
+    const extra = await enrich(new Map(missing.map((m) => [m, { description: '', links: [] }])));
+    for (const t of extra) byMint.set(t.mint, t);
+  }
+  const now = Date.now();
+  for (const pos of [...paper.positions]) {
+    const t = byMint.get(pos.mint);
+    if (!t || !t.priceUsd) continue;
+    pos.lastPrice = t.priceUsd; pos.lastMcUsd = t.mcUsd; pos.lastSeenAt = now;
+    for (const action of evaluateExit(pos, t.priceUsd, t.mcUsd, now, cfg)) {
+      const rec = applyExit(pos, action, t.priceUsd, t.mcUsd, now, cfg);
+      paper.cashSol += rec.proceedsSol;
+      logTrade(rec);
+      await notify(`[nixon-paper] EXIT ${pos.name} (${pos.symbol}) — ${REASON_LABEL[rec.reason]}\nPnL ${rec.pnlSol >= 0 ? '+' : ''}${rec.pnlSol.toFixed(4)} SOL (${rec.pnlPct >= 0 ? '+' : ''}${rec.pnlPct.toFixed(1)}%)${rec.closed ? `\nTotal posisi: ${rec.totalPnlSol >= 0 ? '+' : ''}${rec.totalPnlSol.toFixed(4)} SOL (${rec.totalPnlPct >= 0 ? '+' : ''}${rec.totalPnlPct.toFixed(1)}%)` : '\nSisa separuh jalan sebagai runner.'}\nMC $${Math.round(t.mcUsd).toLocaleString('en-US')} | skor entry ${pos.score}/10\nCA: ${pos.mint}`);
+      if (rec.closed) paper.positions = paper.positions.filter((p) => p.id !== pos.id);
+    }
+  }
+  savePaper();
+}
+
+async function paperEntries(send) {
+  if (!cfg.paper_enabled) return;
+  for (const c of send) {
+    const t = c.token;
+    if (paper.positions.length >= cfg.paper_max_positions) break;
+    if (paper.positions.some((p) => p.mint === t.mint)) continue;
+    if (!t.priceUsd) continue;
+    const cost = entryCostSol(cfg.paper_size_sol, cfg);
+    if (paper.cashSol < cost) break;
+    const pos = openPosition({ id: paper.nextId++, token: t, score: c.score, now: Date.now(), cfg });
+    paper.cashSol -= cost;
+    paper.positions.push(pos);
+    logTrade({ event: 'entry', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol, price: pos.entryPrice, mcUsd: pos.entryMcUsd, sizeSol: pos.sizeSol, score: pos.score, at: pos.entryAt });
+    await notify(`[nixon-paper] ENTRY ${pos.name} (${pos.symbol}) ${pos.sizeSol} SOL\nMC $${Math.round(pos.entryMcUsd).toLocaleString('en-US')} | skor ${pos.score}/10\nTP1 +${cfg.tp1_pct}% separuh, runner +${cfg.runner_tp_pct}%, SL -${cfg.sl_pct}% / MC < $${cfg.sl_mc_usd.toLocaleString('en-US')}, time-stop ${cfg.time_stop_days} hari\nCA: ${pos.mint}`);
+  }
+  savePaper();
+}
+
 async function runOnce() {
   const meta = mergeRegistry(await discover());
   const tokens = await enrich(meta);
+  await monitorPaper(tokens);
   const filtered = tokens.filter((t) => passesFilter(t, cfg));
   // Prioritaskan volume terbesar untuk cek on-chain (RPC publik terbatas).
   filtered.sort((a, b) => b.volumeH24Usd - a.volumeH24Usd);
@@ -178,6 +246,8 @@ async function runOnce() {
     seen[c.token.mint] = Date.now();
   }
   if (send.length) saveJson(SEEN_FILE, seen);
+  await paperEntries(send);
+  refreshPaperState();
   return { checked: tokens.length, filtered: filtered.length, candidates, sent: send.length };
 }
 
@@ -186,7 +256,7 @@ if (DEMO) {
     mint: 'DemoNixon111111111111111111111111111111pump', pairAddress: 'DemoPair111',
     name: 'Demo Meme', symbol: 'DEMO', description: 'meme demo',
     links: [{ type: 'twitter', url: 'https://x.com/demo' }, { type: 'telegram', url: 'https://t.me/demo' }],
-    mcUsd: 9800, volumeH24Usd: 4200, txnsH24: { buys: 120, sells: 90 }, ageDays: 2.3, venue: 'pumpswap',
+    mcUsd: 9800, priceUsd: 0.0000098, volumeH24Usd: 4200, txnsH24: { buys: 120, sells: 90 }, ageDays: 2.3, venue: 'pumpswap',
   };
   const onchain = { mintRevoked: true, freezeRevoked: true, top10Pct: 18.4, top1Pct: 4.2, lpSeparated: true };
   const rug = { scoreNormalised: 5, risks: [], lpLockedPct: 100, creatorBalancePct: 0.4, creatorTokens: [], creator: 'DevDemo', topHolders: [], insiderNetworks: [], graphInsidersDetected: 0, totalHolders: 320 };
@@ -208,6 +278,8 @@ if (ONCE) {
 }
 
 console.log(`[nixon] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd}, umur ${cfg.age_min_days}-${cfg.age_max_days} hari, skor >=${cfg.min_score}, tiap ${cfg.interval_min} mnt, dedupe ${cfg.dedupe_hours}j`);
+if (cfg.paper_enabled) console.log(`[nixon-paper] aktif: size ${cfg.paper_size_sol} SOL, maks ${cfg.paper_max_positions} posisi, kas ${paper.cashSol.toFixed(4)} SOL, posisi terbuka ${paper.positions.length}`);
+refreshPaperState();
 startMiniApp({ port: cfg.miniapp_port, getState: () => state });
 await runOnce().catch((e) => console.log(`[nixon] error: ${e.message}`));
 setInterval(() => runOnce().catch((e) => console.log(`[nixon] error: ${e.message}`)), cfg.interval_min * 60000);

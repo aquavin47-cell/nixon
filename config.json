@@ -16,5 +16,15 @@
   "rpc_endpoints": [
     "https://solana-rpc.publicnode.com",
     "https://api.mainnet-beta.solana.com"
-  ]
+  ],
+  "paper_enabled": true,
+  "paper_size_sol": 0.1,
+  "paper_max_positions": 3,
+  "paper_capital_sol": 1,
+  "tp1_pct": 40,
+  "runner_tp_pct": 200,
+  "sl_pct": 25,
+  "sl_mc_usd": 6000,
+  "time_stop_days": 4,
+  "fee_pct_per_side": 0.5
 }

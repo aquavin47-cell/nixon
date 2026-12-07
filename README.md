@@ -84,14 +84,14 @@ bubblemap penuh. Riwayat dev bergantung ketersediaan data RugCheck
 cp .env.example .env   # isi TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID
 npm test               # test offline + demo
 npm run once           # satu siklus screening, laporan dicetak (tanpa Telegram)
-npm start              # screening tiap 10 mnt + Mini App :8789
+npm start              # screening tiap 10 mnt + Mini App :8788
 ```
 
 Tanpa `.env`, laporan dicetak ke log. Screening berkala 10 menit,
 dedupe 24 jam per mint, maks 8 cek kandidat, 3 cek cluster, dan 5 laporan
 per siklus (bisa diubah di `config.json`).
 
-Mini App: `http://<host>:8789` — daftar kandidat terakhir + skor + checklist
+Mini App: `http://<host>:8788` — daftar kandidat terakhir + skor + checklist
 + status bot. Tanpa kontrol trading.
 
 pm2:
@@ -106,3 +106,23 @@ Log berprefix `[nixon]`. Data runtime di `data/` (`seen.json`,
 
 Skor dan laporan ini bahan pantau, bukan sinyal beli. Item ⚠️ wajib dicek
 manual sebelum keputusan apa pun.
+
+## Paper trading
+
+Kandidat yang lolos filter ebook dan skor >= `min_score` (default 5)
+dibuka sebagai posisi paper: 0,1 SOL, maks 3 posisi, modal paper 1 SOL,
+satu token satu posisi, tanpa averaging. Harga dipantau tiap siklus
+screening via DexScreener.
+
+Exit: TP1 +40% jual separuh; sisa runner TP +200% atau keluar impas bila
+harga kembali ke entry setelah TP1; SL -25% penuh atau MC < $6.000, mana
+yang duluan; time-stop 4 hari. Fee simulasi 0,5% per sisi masuk PnL.
+
+Posisi + kas persisten di `data/positions.json`, catatan entry/exit di
+`data/trades.jsonl`. Notifikasi Telegram berprefix `[nixon-paper]`.
+Mini App menampilkan posisi terbuka, riwayat, dan statistik (win rate,
+expectancy, PnL total, modal). Parameter paper di `config.json`
+(`paper_enabled`, `paper_size_sol`, `paper_max_positions`,
+`paper_capital_sol`, `tp1_pct`, `runner_tp_pct`, `sl_pct`, `sl_mc_usd`,
+`time_stop_days`, `fee_pct_per_side`). Paper saja — tidak ada wallet,
+tidak ada uang asli.
