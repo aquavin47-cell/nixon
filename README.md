@@ -145,6 +145,12 @@ diabaikan.
   menandai bagian filter yang gagal.
 - `/status`, `/posisi`, `/bantuan` — jalan pintas teks untuk menu yang sama.
 
+Cek CA dioptimasi untuk interaktif: RugCheck, mint/freeze RPC, narasi, dan
+candle jalan paralel; Top10 RPC hanya bila RugCheck tidak memberi Top10;
+cluster wallet paralel; timeout 5–8 detik per panggilan eksternal; hasil
+RugCheck/candle di-cache 5 menit per token. Timing per tahap dicatat di log
+(`[nixon] cek CA ... timing: ...`). Uji manual: `node src/index.js --check <CA>`.
+
 ## Paper trading
 
 Kandidat yang lolos filter ebook dan skor >= `min_score` (default 5)

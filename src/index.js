@@ -36,7 +36,7 @@ function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file
 function saveJson(file, data) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data, null, 1)); }
 
 async function getJson(url) {
-  const r = await fetch(url, { headers: { accept: 'application/json' } });
+  const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 }
@@ -201,37 +201,61 @@ async function paperEntries(send) {
 // Pipeline analisis satu token — sama untuk screening berkala dan cek CA
 // interaktif: RugCheck, RPC mint/freeze + Top10, cluster sumber dana,
 // proxy narasi, candle tangga, cek rug 30 detik, checklist, skor.
-async function analyzeToken(t, { allowCluster = true } = {}) {
-  const rug = await fetchRugCheck(t.mint);
-  const rpcCheck = await rpc.checkToken(t.mint, t.pairAddress);
+async function analyzeToken(t, { allowCluster = true, fast = false, onTiming = null } = {}) {
+  const t0 = Date.now();
+  const mark = (name, since) => { if (onTiming) onTiming(name, Date.now() - since); };
+  // Jalur interaktif (cek CA): jeda RPC lebih pendek, timeout per panggilan
+  // agar satu API lambat tidak menggantung laporan.
+  const rpcOpts = fast ? { delayMs: 120, timeoutMs: 6000, retries: 1 } : undefined;
+  // Panggilan independen jalan bersamaan: RugCheck, mint/freeze RPC,
+  // narasi, candle. Top10 RPC hanya bila RugCheck tidak memberi Top10
+  // (sebelumnya selalu dicek berurutan — itu yang paling lambat, belasan
+  // panggilan RPC, padahal hasilnya kalah prioritas dari RugCheck).
+  const timed = (name, p) => { const s = Date.now(); return Promise.resolve(p).then((v) => { mark(name, s); return v; }); };
+  const rugP = timed('rugcheck', fetchRugCheck(t.mint));
+  const authP = timed('rpc-auth', rpc.mintAuthorities(t.mint, rpcOpts));
+  const narrativeP = timed('narasi', checkNarrative(socialsOf(t), fast ? 5000 : undefined));
+  const candlesP = timed('candle', fetchCandles15m(t.pairAddress).catch(() => null));
+  const rug = await rugP;
   const rugTop = top10FromRugCheck(rug, t.pairAddress);
-  const onchain = {
-    mintRevoked: rpcCheck.mintRevoked ?? rug?.mintRevoked ?? null,
-    freezeRevoked: rpcCheck.freezeRevoked ?? rug?.freezeRevoked ?? null,
-    top10Pct: rugTop.top10Pct ?? rpcCheck.top10Pct,
-    top1Pct: rugTop.top1Pct ?? rpcCheck.top1Pct,
-    lpSeparated: rugTop.top10Pct != null ? rugTop.lpSeparated : rpcCheck.lpSeparated,
-  };
-  let cluster = null;
+  const holdersP = rugTop.top10Pct != null
+    ? Promise.resolve({ top10Pct: null, top1Pct: null, lpSeparated: false })
+    : timed('rpc-holder', rpc.topHolders(t.mint, t.pairAddress, rpcOpts));
+  // Cluster butuh holder RugCheck, jadi mulai setelah RugCheck selesai,
+  // bersamaan dengan sisa panggilan lain.
   const clusterChecked = allowCluster && rugTop.holders.length > 0;
-  if (clusterChecked) {
-    cluster = await checkClusters(rpc, rugTop.holders, cfg.cluster_wallets).catch(() => null);
-  }
-  const narrative = await checkNarrative(socialsOf(t));
-  const candles = await fetchCandles15m(t.pairAddress).catch(() => null);
+  const clusterP = clusterChecked
+    ? timed('cluster', checkClusters(rpc, rugTop.holders, cfg.cluster_wallets, rpcOpts).catch(() => null))
+    : Promise.resolve(null);
+  const [auth, rpcHolders, cluster, narrative, candles] = await Promise.all([authP, holdersP, clusterP, narrativeP, candlesP]);
+  const onchain = {
+    mintRevoked: auth.mintRevoked ?? rug?.mintRevoked ?? null,
+    freezeRevoked: auth.freezeRevoked ?? rug?.freezeRevoked ?? null,
+    top10Pct: rugTop.top10Pct ?? rpcHolders.top10Pct,
+    top1Pct: rugTop.top1Pct ?? rpcHolders.top1Pct,
+    lpSeparated: rugTop.top10Pct != null ? rugTop.lpSeparated : rpcHolders.lpSeparated,
+  };
   const rug30 = evaluateRugFlags(t, { onchain, rug, cluster, candles }, cfg);
   const checklist = buildChecklist(t, { onchain, rug, cluster, narrative, rug30 }, cfg);
   const score = scoreChecklist(checklist, rug30);
+  mark('total', t0);
   return { token: t, onchain, rug, cluster, narrative, rug30, checklist, score, foundAt: Date.now(), clusterChecked };
 }
 
 // Cek CA interaktif: pair DexScreener likuiditas terbaik, lalu pipeline sama.
 // Token di luar band filter tetap dianalisis; verdict menandai yang gagal.
 async function checkCA(ca) {
+  const t0 = Date.now();
   const tokens = await enrich(new Map([[ca, { description: '', links: [] }]]));
   const t = tokens.find((x) => x.mint === ca);
   if (!t) return null;
-  return analyzeToken(t, { allowCluster: true });
+  const timings = { dexscreener: Date.now() - t0 };
+  const result = await analyzeToken(t, {
+    allowCluster: true, fast: true,
+    onTiming: (name, ms) => { timings[name] = ms; },
+  });
+  console.log(`[nixon] cek CA ${ca.slice(0, 8)} timing: ${Object.entries(timings).map(([k, v]) => `${k} ${v}ms`).join(', ')}`);
+  return result;
 }
 
 async function runOnce() {
@@ -296,6 +320,13 @@ if (DEMO) {
   const ok = passesFilter(mock, cfg) && score >= 9 && rug30.count === 0 && !rug30.skip;
   console.log(ok ? '[demo] PASS' : '[demo] FAIL');
   process.exit(ok ? 0 : 1);
+}
+
+const CHECK_CA = process.argv.includes('--check') ? process.argv[process.argv.indexOf('--check') + 1] : null;
+if (CHECK_CA) {
+  const r = await checkCA(CHECK_CA);
+  console.log(r ? `[nixon] cek CA selesai: ${r.token.name} (${r.token.symbol}) skor ${r.score}/10, rug flag ${r.rug30.count}, skip ${r.rug30.skip}` : '[nixon] cek CA: token tidak ditemukan');
+  process.exit(r ? 0 : 1);
 }
 
 if (ONCE) {

@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function getJson(url) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const r = await fetch(url, { headers: { accept: 'application/json' } });
+      const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
       if (r.status === 429) { await sleep(2000); continue; }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return await r.json();
@@ -18,8 +18,13 @@ async function getJson(url) {
   throw new Error('rugcheck gagal');
 }
 
+const cache = new Map(); // mint -> { at, value }, TTL 5 menit
+const CACHE_MS = 5 * 60e3;
+
 // Mengembalikan objek ternormalisasi atau null bila gagal.
 export async function fetchRugCheck(mint) {
+  const hit = cache.get(mint);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   try {
     const [report, summary] = await Promise.all([
       getJson(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`),
@@ -33,7 +38,7 @@ export async function fetchRugCheck(mint) {
       size: n.size ?? null,
       holdingPct: supply && n.currentHolding != null ? (Number(n.currentHolding) / supply) * 100 : null,
     }));
-    return {
+    const value = {
       scoreNormalised: summary?.score_normalised ?? report?.score_normalised ?? null,
       risks: (summary?.risks || report?.risks || []).map((r) => ({ name: r.name, level: r.level, description: r.description })),
       lpLockedPct: summary?.lpLockedPct ?? null,
@@ -53,6 +58,8 @@ export async function fetchRugCheck(mint) {
       totalHolders: report?.totalHolders ?? null,
       decimals,
     };
+    cache.set(mint, { at: Date.now(), value });
+    return value;
   } catch (e) {
     console.log(`[nixon] rugcheck gagal ${mint.slice(0, 8)}: ${e.message}`);
     return null;

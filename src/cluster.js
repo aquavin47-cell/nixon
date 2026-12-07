@@ -8,8 +8,8 @@
 const SIG_LIMIT = 100;
 const FRESH_DAYS = 7;
 
-async function firstFundingSource(rpc, wallet) {
-  const sigs = await rpc.call('getSignaturesForAddress', [wallet, { limit: SIG_LIMIT }]);
+async function firstFundingSource(rpc, wallet, opts) {
+  const sigs = await rpc.call('getSignaturesForAddress', [wallet, { limit: SIG_LIMIT }], opts);
   if (!Array.isArray(sigs) || !sigs.length) return { source: null, fresh: null, sigCount: 0 };
   if (sigs.length >= SIG_LIMIT) return { source: null, fresh: false, sigCount: sigs.length };
   const earliest = sigs[sigs.length - 1];
@@ -17,7 +17,7 @@ async function firstFundingSource(rpc, wallet) {
   const fresh = firstAt != null ? (Date.now() - firstAt) < FRESH_DAYS * 86400e3 : null;
   let source = null;
   try {
-    const tx = await rpc.call('getTransaction', [earliest.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }]);
+    const tx = await rpc.call('getTransaction', [earliest.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }], opts);
     const instructions = [
       ...(tx?.transaction?.message?.instructions || []),
       ...((tx?.meta?.innerInstructions || []).flatMap((i) => i.instructions || [])),
@@ -44,19 +44,18 @@ async function firstFundingSource(rpc, wallet) {
 
 // holders: [{ owner, pct }] terurut besar. Mengembalikan ringkasan cluster
 // atau null bila semua wallet gagal ditelusuri.
-export async function checkClusters(rpc, holders, maxWallets = 6) {
+export async function checkClusters(rpc, holders, maxWallets = 6, opts) {
   const targets = holders.filter((h) => h.owner).slice(0, maxWallets);
   if (!targets.length) return null;
-  const results = [];
-  for (const h of targets) {
+  const results = await Promise.all(targets.map(async (h) => {
     try {
-      const f = await firstFundingSource(rpc, h.owner);
-      results.push({ owner: h.owner, pct: h.pct || 0, ...f });
+      const f = await firstFundingSource(rpc, h.owner, opts);
+      return { owner: h.owner, pct: h.pct || 0, ...f };
     } catch (e) {
       console.log(`[nixon] cluster gagal ${h.owner.slice(0, 8)}: ${e.message}`);
-      results.push({ owner: h.owner, pct: h.pct || 0, source: null, fresh: null, sigCount: null, error: true });
+      return { owner: h.owner, pct: h.pct || 0, source: null, fresh: null, sigCount: null, error: true };
     }
-  }
+  }));
   if (results.every((r) => r.error)) return null;
   const bySource = new Map();
   for (const r of results) {
