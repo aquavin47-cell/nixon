@@ -26,5 +26,8 @@
   "sl_pct": 25,
   "sl_mc_usd": 6000,
   "time_stop_days": 4,
-  "fee_pct_per_side": 0.5
+  "fee_pct_per_side": 0.5,
+  "rug_top_holder_min_sol": 2,
+  "rug_wallet_max_pct": 5,
+  "rug_max_flags": 1
 }

@@ -61,6 +61,28 @@ skor RugCheck 1 (penuh ≤10, setengah 11–30) · cluster terbesar 0,5
 menambah/mengurangi skor. Kandidat dikirim bila skor ≥ `min_score`
 (default 5).
 
+## Cek rug 30 detik
+
+Lima red flag, dihitung untuk tiap kandidat dan tampil di laporan
+Telegram + Mini App:
+
+1. Top holder pegang di bawah `rug_top_holder_min_sol` (2) SOL — proxy
+   nilai posisi wallet non-LP terbesar = % supply × MC ÷ harga SOL
+   (harga SOL dari priceUsd/priceNative DexScreener token itu).
+2. Satu wallet pegang di atas `rug_wallet_max_pct` (5)% supply.
+3. Banyak wallet baru diisi barengan (bundle) — cluster fresh wallet satu
+   sumber, atau jaringan insider RugCheck >10% supply.
+4. Chart naik kayak tangga (setup) — candle 15m GeckoTerminal (kandidat
+   saja, jeda antar panggilan): ≥12 candle, ≥80% hijau, koreksi close
+   maks 2%, total naik ≥25%. Candle kurang/gagal/429 → belum terverifikasi.
+5. Bubble map penuh wallet nyambung — cluster sumber-dana terbesar ≥10%.
+
+Aturan: tiap red flag terkonfirmasi memotong skor 1,5 poin. Lebih dari
+`rug_max_flags` (1) flag, alias ≥2, = **SKIP**: notifikasi Telegram tetap
+dikirim dengan label SKIP dan daftar red flag-nya, kandidat tetap tampil
+di Mini App berlabel SKIP, tapi paper trade TIDAK dibuka. Data tidak ada
+→ status belum terverifikasi, tidak dihitung flag dan tidak dikarang bersih.
+
 ## Batas otomatisasi (jujur)
 
 Proxy, bukan bukti: umur memakai umur pair PumpSwap (≈ sejak migrasi, token

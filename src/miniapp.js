@@ -69,6 +69,7 @@ a.btn{color:#fff;background:var(--accent);text-decoration:none;font-size:12.5px;
 .pnl .big{font-size:17px;font-weight:800}
 .pnl .small{font-size:11.5px;color:var(--muted)}
 .tag{display:inline-block;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);vertical-align:2px}
+.tag.skip{background:rgba(255,92,92,.16);color:var(--red);border-color:rgba(255,92,92,.5)}
 .tag.runner{background:rgba(123,92,255,.16);color:#b39dff;border-color:rgba(123,92,255,.45)}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 td{padding:8px 4px;border-bottom:1px solid rgba(35,44,61,.55);vertical-align:top}
@@ -110,13 +111,16 @@ export function startMiniApp({ port, getState }) {
       const items = (c.checklist || []).map((i) =>
         `<li><span class="ic ${esc(i.status)}">${ICON[i.status] || '·'}</span><span><b>${esc(i.label)}</b> <span class="d">— ${esc(i.detail)}</span></span></li>`).join('');
       const sc = scoreCls(c.score);
+      const rugItems = (c.rug30?.flags || []).map((f) =>
+        `<li><span class="ic ${f.status === 'flag' ? 'gagal' : f.status === 'ok' ? 'lolos' : 'belum'}">${f.status === 'flag' ? '🚩' : ICON[f.status === 'ok' ? 'lolos' : 'belum']}</span><span><b>${esc(f.label)}</b> <span class="d">— ${esc(f.detail)}</span></span></li>`).join('');
       return `<section class="card">
         <div class="row"><div><div class="name">${esc(t.name)} <span class="sym">${esc(t.symbol)}</span></div>
-        <div class="sub">Kandidat dip token migrasi</div></div>
-        <span class="badge ${sc}">${c.score}/10</span></div>
+        <div class="sub">Kandidat dip token migrasi ${c.rug30?.skip ? '<span class="tag skip">⛔ SKIP — cek rug</span>' : ''}</div></div>
+        <span class="badge ${c.rug30?.skip ? 'bad' : sc}">${c.score}/10</span></div>
         <div class="bar"><i class="${sc}" style="width:${Math.max(0, Math.min(100, c.score * 10))}%"></i></div>
         <div class="meta"><span>MC <b>${fmtUsd(t.mcUsd)}</b></span><span>Umur pair <b>${t.ageDays != null ? num(t.ageDays, 1) + ' hari' : '?'}</b></span><span>Volume 24j <b>${fmtUsd(t.volumeH24Usd)}</b></span></div>
         <div class="levels"><span>Level pantau<b>$20K</b></span><span>Level pantau<b>$10K</b></span><span>Level pantau<b>$6K</b></span></div>
+        ${c.rug30 ? `<details open><summary>Cek rug 30 detik — ${c.rug30.count} red flag${c.rug30.skip ? ' (SKIP, paper tidak dibuka)' : ''}</summary><ul class="check">${rugItems}</ul></details>` : ''}
         <details><summary>Checklist ebook</summary><ul class="check">${items}</ul></details>
         <div class="foot"><a class="btn" href="https://dexscreener.com/solana/${esc(t.pairAddress || t.mint)}" target="_blank" rel="noreferrer">DexScreener</a>
         <span class="time">${esc(wibTime(new Date(c.foundAt)))}</span></div>

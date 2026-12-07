@@ -4,6 +4,8 @@
 // proxy keberadaan akun X/website. Item yang tidak bisa diverifikasi otomatis
 // berstatus "belum" (belum terverifikasi — cek manual), tidak dikarang lolos.
 
+import { evaluateRugFlags, RUG_FLAG } from './rug.js';
+
 export const STATUS = { PASS: 'lolos', FAIL: 'gagal', UNKNOWN: 'belum' };
 const ICON = { lolos: '✅', gagal: '❌', belum: '⚠️' };
 
@@ -161,7 +163,21 @@ export function buildChecklist(t, v, cfg) {
       rug?.creator && rug.topHolders?.some((h) => h.owner === rug.creator)
         ? 'wallet dev termasuk top holder'
         : 'belum terverifikasi penuh — cek bubblemap manual'),
+
+    // --- Cek rug 30 detik (red flag; >=2 = SKIP) ---
+    ...rugSection(t, v, cfg),
   ];
+}
+
+// Item checklist dari cek rug 30 detik; status flag -> gagal, ok -> lolos,
+// belum -> belum. Bobot 0: pengaruhnya lewat penalti skor/skip, bukan bobot.
+function rugSection(t, v, cfg) {
+  const r = v?.rug30 || evaluateRugFlags(t, v, cfg);
+  return r.flags.map((f) => ({
+    label: `🚩 ${f.label}`,
+    status: f.status === RUG_FLAG.FLAG ? STATUS.FAIL : f.status === RUG_FLAG.OK ? STATUS.PASS : STATUS.UNKNOWN,
+    detail: f.detail, weight: 0, earned: 0,
+  }));
 }
 
 // Skor kesesuaian pantau 1-10, bobot total 10 (item otomatis/proxy saja):
@@ -169,10 +185,12 @@ export function buildChecklist(t, v, cfg) {
 // Top10 1.5 (setengah bila LP belum terpisah), wallet terbesar 0.5, dev 0.5,
 // mint 0.75, freeze 0.75, LP locked 0.5, skor RugCheck 1, cluster 0.5.
 // Item manual murni tidak menambah/mengurangi skor — tampil sebagai ⚠️.
-export function scoreChecklist(checklist) {
+// Penalti cek rug 30 detik: -1,5 poin per red flag terkonfirmasi.
+// >=2 flag (di atas rug_max_flags) = SKIP: tidak buka paper trade.
+export function scoreChecklist(checklist, rug30 = null) {
   const earned = checklist.reduce((a, i) => a + (i.earned || 0), 0);
   const max = checklist.reduce((a, i) => a + (i.weight || 0), 0);
-  const raw = max > 0 ? (earned / max) * 10 : 1;
+  const raw = (max > 0 ? (earned / max) * 10 : 1) - (rug30?.penalty || 0);
   return Math.max(1, Math.min(10, Math.round(raw * 10) / 10));
 }
 
@@ -191,7 +209,7 @@ export function formatReport(c) {
   const s = socialsOf(t);
   const oc = c.onchain || {};
   const lines = [];
-  lines.push(`[nixon-screen] Kandidat dip token migrasi`);
+  lines.push(`[nixon-screen] Kandidat dip token migrasi${c.rug30?.skip ? ' — ⛔ SKIP (cek rug)' : ''}`);
   lines.push(`${t.name} (${t.symbol})`);
   lines.push(`Skor pantau: ${c.score}/10 ${scoreBar(c.score)}`);
   lines.push(`MC ${fmtUsd(t.mcUsd)} | umur pair ${t.ageDays != null ? t.ageDays.toFixed(1) + ' hari' : '?'} | volume 24j ${fmtUsd(t.volumeH24Usd)}`);
@@ -201,6 +219,11 @@ export function formatReport(c) {
   const sosial = [s.x && `X: ${s.x}`, s.telegram && `TG: ${s.telegram}`, s.website && `Web: ${s.website}`].filter(Boolean);
   if (sosial.length) lines.push(sosial.join('\n'));
   lines.push(`Level pantau ebook: $20K / $10K / $6K (MC sekarang ${fmtUsd(t.mcUsd)})`);
+  if (c.rug30) {
+    lines.push('');
+    lines.push(`Cek rug 30 detik: ${c.rug30.count} red flag${c.rug30.skip ? ' — SKIP, tidak dibuka paper trade' : c.rug30.count === 1 ? ' — skor dipotong 1,5' : ''}`);
+    for (const f of c.rug30.flags) lines.push(`${f.status === 'flag' ? '🚩' : f.status === 'ok' ? '✅' : '⚠️'} ${f.label} — ${f.detail}`);
+  }
   lines.push('');
   lines.push('Checklist ebook:');
   for (const i of c.checklist) lines.push(`${ICON[i.status]} ${i.label} — ${i.detail}`);

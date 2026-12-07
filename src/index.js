@@ -8,6 +8,8 @@ import { passesFilter, buildChecklist, scoreChecklist, formatReport, socialsOf }
 import { fetchRugCheck, top10FromRugCheck } from './rugcheck.js';
 import { checkClusters } from './cluster.js';
 import { checkNarrative } from './narrative.js';
+import { evaluateRugFlags } from './rug.js';
+import { fetchCandles15m } from './candles.js';
 import { makeRpc } from './rpc.js';
 import { startMiniApp } from './miniapp.js';
 import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats } from './paper.js';
@@ -84,6 +86,8 @@ async function enrich(meta) {
         description: m.description, links,
         mcUsd: p.marketCap ?? p.fdv ?? 0,
         priceUsd: p.priceUsd ? Number(p.priceUsd) : null,
+        priceNative: p.priceNative ? Number(p.priceNative) : null,
+        liquidityUsd: p.liquidity?.usd ?? null,
         volumeH24Usd: p.volume?.h24 ?? 0,
         txnsH24: { buys: p.txns?.h24?.buys ?? null, sells: p.txns?.h24?.sells ?? null },
         ageDays: p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 86400e3 : null,
@@ -175,6 +179,7 @@ async function monitorPaper(tokens) {
 async function paperEntries(send) {
   if (!cfg.paper_enabled) return;
   for (const c of send) {
+    if (c.rug30?.skip) continue; // >=2 red flag: notif tetap, paper tidak dibuka
     const t = c.token;
     if (paper.positions.length >= cfg.paper_max_positions) break;
     if (paper.positions.some((p) => p.mint === t.mint)) continue;
@@ -223,12 +228,15 @@ async function runOnce() {
       cluster = await checkClusters(rpc, rugTop.holders, cfg.cluster_wallets).catch(() => null);
     }
     const narrative = await checkNarrative(socialsOf(t));
-    const checklist = buildChecklist(t, { onchain, rug, cluster, narrative }, cfg);
-    const score = scoreChecklist(checklist);
-    candidates.push({ token: t, onchain, rug, cluster, narrative, checklist, score, foundAt: Date.now() });
+    const candles = await fetchCandles15m(t.pairAddress).catch(() => null);
+    await sleep(1200); // jeda GeckoTerminal antar kandidat
+    const rug30 = evaluateRugFlags(t, { onchain, rug, cluster, candles }, cfg);
+    const checklist = buildChecklist(t, { onchain, rug, cluster, narrative, rug30 }, cfg);
+    const score = scoreChecklist(checklist, rug30);
+    candidates.push({ token: t, onchain, rug, cluster, narrative, rug30, checklist, score, foundAt: Date.now() });
   }
   candidates.sort((a, b) => b.score - a.score);
-  const fresh = candidates.filter((c) => c.score >= cfg.min_score && !(seen[c.token.mint] > cutoff));
+  const fresh = candidates.filter((c) => (c.score >= cfg.min_score || c.rug30?.skip) && !(seen[c.token.mint] > cutoff));
   const send = fresh.slice(0, cfg.max_reports_per_cycle);
 
   state.lastRunAt = Date.now();
@@ -256,16 +264,18 @@ if (DEMO) {
     mint: 'DemoNixon111111111111111111111111111111pump', pairAddress: 'DemoPair111',
     name: 'Demo Meme', symbol: 'DEMO', description: 'meme demo',
     links: [{ type: 'twitter', url: 'https://x.com/demo' }, { type: 'telegram', url: 'https://t.me/demo' }],
-    mcUsd: 9800, priceUsd: 0.0000098, volumeH24Usd: 4200, txnsH24: { buys: 120, sells: 90 }, ageDays: 2.3, venue: 'pumpswap',
+    mcUsd: 9800, priceUsd: 0.0000098, priceNative: 0.000000163, volumeH24Usd: 4200, txnsH24: { buys: 120, sells: 90 }, ageDays: 2.3, venue: 'pumpswap',
   };
   const onchain = { mintRevoked: true, freezeRevoked: true, top10Pct: 18.4, top1Pct: 4.2, lpSeparated: true };
   const rug = { scoreNormalised: 5, risks: [], lpLockedPct: 100, creatorBalancePct: 0.4, creatorTokens: [], creator: 'DevDemo', topHolders: [], insiderNetworks: [], graphInsidersDetected: 0, totalHolders: 320 };
   const cluster = { checkedWallets: 6, knownSources: 5, freshWallets: 1, largestClusterPct: 0, largestClusterWallets: 0, freshCluster: false, clusters: [] };
   const narrative = { xStatus: 'ada', websiteStatus: null };
-  const checklist = buildChecklist(mock, { onchain, rug, cluster, narrative }, cfg);
-  const score = scoreChecklist(checklist);
-  console.log(formatReport({ token: mock, onchain, rug, cluster, checklist, score }));
-  const ok = passesFilter(mock, cfg) && score >= 9;
+  const candles = Array.from({ length: 20 }, (_, i) => { const o = 100 + (i % 3); return { o, h: o + 2, l: o - 2, c: o + (i % 2 ? -1 : 1), v: 100 }; });
+  const rug30 = evaluateRugFlags(mock, { onchain, rug, cluster, candles }, cfg);
+  const checklist = buildChecklist(mock, { onchain, rug, cluster, narrative, rug30 }, cfg);
+  const score = scoreChecklist(checklist, rug30);
+  console.log(formatReport({ token: mock, onchain, rug, cluster, rug30, checklist, score }));
+  const ok = passesFilter(mock, cfg) && score >= 9 && rug30.count === 0 && !rug30.skip;
   console.log(ok ? '[demo] PASS' : '[demo] FAIL');
   process.exit(ok ? 0 : 1);
 }
