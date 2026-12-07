@@ -129,12 +129,18 @@ export function startMiniApp({ port, getState }) {
     }).join('');
 
     const posCards = positions.map((p) => {
-      const pnlPct = p.lastPrice && p.entryPrice ? (p.lastPrice / p.entryPrice - 1) * 100 : null;
+      const trig = p.triggers || {};
+      const avgMc = trig.avgMcUsd ?? p.entryMcUsd;
+      const pnlPct = p.lastMcUsd && avgMc ? (p.lastMcUsd / avgMc - 1) * 100 : null;
+      const stageChips = (p.stages || []).map((st, i) =>
+        `<span>${st.filled ? '✓' : '○'} Tahap ${i + 1}<b>${fmtUsd(st.levelMc)} · ${st.sizeSol} SOL${st.filled ? ` @ ${fmtUsd(st.fillMcUsd)}` : ''}</b></span>`).join('');
       return `<section class="card">
-        <div class="row"><div><div class="name">${esc(p.name)} <span class="sym">${esc(p.symbol)}</span> ${p.tp1Done ? '<span class="tag runner">RUNNER</span>' : ''}</div>
-        <div class="sub">Skor ${p.score}/10 · entry ${esc(wibTime(new Date(p.entryAt)))}</div></div>
-        <div class="pnl"><div class="big ${cls(pnlPct)}">${pnlPct == null ? '—' : signed(pnlPct, 1, '%')}</div><div class="small">PnL berjalan</div></div></div>
-        <div class="meta"><span>Entry MC <b>${fmtUsd(p.entryMcUsd)}</b></span><span>MC kini <b>${fmtUsd(p.lastMcUsd)}</b></span><span>Size <b>${p.sizeSol} SOL</b></span><span>Sisa <b>${Math.round((p.remainingFraction ?? 1) * 100)}%</b></span></div>
+        <div class="row"><div><div class="name">${esc(p.name)} <span class="sym">${esc(p.symbol)}</span> ${p.tp1Done ? '<span class="tag runner">RUNNER</span>' : ''} <span class="tag">DCA ${trig.filledCount ?? 0}/${trig.stageCount ?? 0}</span></div>
+        <div class="sub">Skor ${p.score}/10 · rencana ${esc(wibTime(new Date(p.plannedAt || p.entryAt)))}</div></div>
+        <div class="pnl"><div class="big ${cls(pnlPct)}">${pnlPct == null ? '—' : signed(pnlPct, 1, '%')}</div><div class="small">vs rata-rata DCA</div></div></div>
+        ${stageChips ? `<div class="levels">${stageChips}</div>` : ''}
+        <div class="meta"><span>Rata-rata entry <b>${fmtUsd(avgMc)}</b></span><span>MC kini <b>${fmtUsd(p.lastMcUsd)}</b></span><span>Terisi <b>${num(p.filledSizeSol ?? p.sizeSol, 2)}/${num(p.plannedSizeSol ?? p.sizeSol, 2)} SOL</b></span><span>Sisa <b>${Math.round((p.remainingFraction ?? 1) * 100)}%</b></span></div>
+        <div class="meta"><span>TP1 <b>${fmtUsd(trig.tp1McUsd)}</b></span><span>TP2 <b>${fmtUsd(trig.tp2McUsd)}</b></span><span>Runner <b>${fmtUsd(trig.runnerMcUsd)}</b></span>${p.tp1Done ? `<span>Peak <b>${fmtUsd(trig.peakMcUsd)}</b></span><span>Trailing <b>${fmtUsd(trig.trailingMcUsd)}</b></span>` : ''}<span>SL <b>${fmtUsd(trig.slMcUsd)}</b></span>${trig.nextStage ? `<span>Tahap berikut <b>${fmtUsd(trig.nextStage.levelMc)} (${trig.nextStage.sizeSol} SOL)</b></span>` : '<span>Semua tahap terisi</span>'}</div>
         <p class="ca">${esc(p.mint)}</p>
       </section>`;
     }).join('');
@@ -146,7 +152,7 @@ export function startMiniApp({ port, getState }) {
     const empty = (big, text) => `<div class="empty"><div class="big">${big}</div>${text}</div>`;
     const paperHtml = paper.enabled ? `
       <h2 class="sec">Posisi paper <span class="n">${positions.length} terbuka</span></h2>
-      ${posCards || empty('◌', 'Tidak ada posisi terbuka.<br>Kandidat skor ≥5 otomatis dibuka posisi paper.')}
+      ${posCards || empty('◌', 'Tidak ada posisi terbuka.<br>Kandidat skor ≥5 otomatis dibuka rencana DCA paper.')}
       <h2 class="sec">Riwayat paper</h2>
       ${histRows ? `<section class="card" style="padding:4px 14px"><table>${histRows}</table></section>` : empty('◌', 'Belum ada trade paper.')}` : '';
 

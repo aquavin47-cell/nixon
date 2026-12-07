@@ -1,32 +1,113 @@
-// Paper trading play dip token migrasi. Logika murni, tanpa I/O:
-// entry dari kandidat screening, exit TP1/runner/breakeven/SL/MC floor/time-stop.
-// Fee simulasi per sisi masuk PnL dan kas.
+// Paper trading play dip token migrasi — mode uji DCA. Logika murni, tanpa I/O.
+// Rencana DCA: tahap beli di level MC $20K/$10K/$6K (0,03/0,03/0,04 SOL).
+// TP1/runner/impas dari rata-rata entry tertimbang tahap terisi;
+// SL -25% dari MC tahap terakhir yang terisi (semua terisi: MC $4.500).
+// Fee simulasi per sisi tiap tahap dan exit masuk PnL dan kas.
 
 export function entryCostSol(sizeSol, cfg) {
   return sizeSol * (1 + cfg.fee_pct_per_side / 100);
 }
 
-// Nilai jual fraksi posisi pada harga kini, setelah fee sisi jual.
+export function dcaLevels(cfg) {
+  if (cfg.dca_enabled && Array.isArray(cfg.dca_levels) && cfg.dca_levels.length) return cfg.dca_levels;
+  return [{ mc: Infinity, size: cfg.paper_size_sol }];
+}
+
+function filledStages(pos) {
+  return (pos.stages || []).filter((s) => s.filled);
+}
+
+// Ukuran terisi saat ini (SOL). Posisi lama tanpa stages: sizeSol penuh.
+export function filledSizeSol(pos) {
+  if (!pos.stages) return pos.sizeSol;
+  return filledStages(pos).reduce((s, x) => s + x.sizeSol, 0);
+}
+
+// Rata-rata entry tertimbang ukuran tahap terisi (harga & MC).
+export function avgEntry(pos) {
+  const f = filledStages(pos);
+  if (!f.length) return { price: pos.entryPrice || null, mcUsd: pos.entryMcUsd || null };
+  const tot = f.reduce((s, x) => s + x.sizeSol, 0);
+  return {
+    price: f.reduce((s, x) => s + x.sizeSol * x.fillPrice, 0) / tot,
+    mcUsd: f.reduce((s, x) => s + x.sizeSol * x.fillMcUsd, 0) / tot,
+  };
+}
+
+// Nilai jual fraksi posisi terisi pada harga kini, setelah fee sisi jual.
+// PnL eksak per tahap: tiap tahap dinilai dari harga isinya sendiri.
 export function exitProceedsSol(pos, fraction, price, cfg) {
-  const ratio = price / pos.entryPrice;
-  return pos.sizeSol * fraction * ratio * (1 - cfg.fee_pct_per_side / 100);
+  const fee = 1 - cfg.fee_pct_per_side / 100;
+  const f = filledStages(pos);
+  if (!f.length) return pos.sizeSol * fraction * (price / pos.entryPrice) * fee;
+  return f.reduce((s, x) => s + x.sizeSol * fraction * (price / x.fillPrice), 0) * fee;
 }
 
-// PnL bersih fraksi yang dijual: hasil jual - modal fraksi itu (termasuk fee beli).
 export function exitPnlSol(pos, fraction, price, cfg) {
-  return exitProceedsSol(pos, fraction, price, cfg) - pos.sizeSol * fraction * (1 + cfg.fee_pct_per_side / 100);
+  return exitProceedsSol(pos, fraction, price, cfg)
+    - filledSizeSol(pos) * fraction * (1 + cfg.fee_pct_per_side / 100);
 }
 
-// Tentukan aksi exit untuk satu posisi pada harga/MC/waktu kini.
-// Mengembalikan daftar aksi {type, fraction} dari sisa posisi (remainingFraction).
+// Trigger berikutnya untuk tampilan: TP1, runner, SL, tahap DCA berikut.
+export function dcaTriggers(pos, cfg) {
+  const avg = avgEntry(pos);
+  const f = filledStages(pos);
+  const last = f[f.length - 1];
+  const slPct = cfg.sl_from_last_stage_pct ?? cfg.sl_pct;
+  const next = (pos.stages || []).find((s) => !s.filled);
+  return {
+    avgMcUsd: avg.mcUsd,
+    tp1McUsd: avg.mcUsd ? avg.mcUsd * (1 + cfg.tp1_pct / 100) : null,
+    tp2McUsd: avg.mcUsd && cfg.tp2_pct ? avg.mcUsd * (1 + cfg.tp2_pct / 100) : null,
+    runnerMcUsd: avg.mcUsd ? avg.mcUsd * (1 + cfg.runner_tp_pct / 100) : null,
+    peakMcUsd: pos.peakMcUsd || null,
+    trailingMcUsd: pos.tp1Done && pos.peakMcUsd && cfg.trailing_pct ? pos.peakMcUsd * (1 - cfg.trailing_pct / 100) : null,
+    slMcUsd: last ? last.fillMcUsd * (1 - slPct / 100) : null,
+    nextStage: next ? { levelMc: next.levelMc, sizeSol: next.sizeSol } : null,
+    filledCount: f.length,
+    stageCount: (pos.stages || []).length,
+  };
+}
+
+// Isi tahap DCA yang levelnya sudah tersentuh MC kini. Mengembalikan daftar
+// isian {stageIndex, levelMc, sizeSol, price, mcUsd, costSol}.
+export function fillDueStages(pos, price, mcUsd, now, cfg) {
+  if (!pos.stages || !price || mcUsd == null) return [];
+  const fills = [];
+  pos.stages.forEach((s, i) => {
+    if (s.filled || mcUsd > s.levelMc) return;
+    s.filled = true; s.fillPrice = price; s.fillMcUsd = mcUsd; s.fillAt = now;
+    if (!pos.entryAt) pos.entryAt = now;
+    fills.push({ stageIndex: i, levelMc: s.levelMc, sizeSol: s.sizeSol, price, mcUsd, costSol: entryCostSol(s.sizeSol, cfg) });
+  });
+  if (fills.length) {
+    const avg = avgEntry(pos);
+    pos.entryPrice = avg.price; pos.entryMcUsd = avg.mcUsd;
+    pos.sizeSol = filledSizeSol(pos);
+  }
+  pos.lastPrice = price; pos.lastMcUsd = mcUsd; pos.lastSeenAt = now;
+  return fills;
+}
+
+// Tentukan aksi exit pada harga/MC/waktu kini.
 export function evaluateExit(pos, price, mcUsd, now, cfg) {
-  if (!price || price <= 0) return [];
-  const ratio = price / pos.entryPrice;
-  const ageDays = (now - pos.entryAt) / 86400e3;
+  if (!price || price <= 0 || filledSizeSol(pos) <= 0) return [];
+  const avg = avgEntry(pos);
+  const ratio = price / avg.price;
+  const ageDays = pos.entryAt ? (now - pos.entryAt) / 86400e3 : 0;
   const rem = pos.remainingFraction;
   if (ageDays >= cfg.time_stop_days) return [{ type: 'time_stop', fraction: rem }];
-  if (mcUsd != null && mcUsd < cfg.sl_mc_usd) return [{ type: 'mc_floor', fraction: rem }];
-  if (ratio <= 1 - cfg.sl_pct / 100) return [{ type: 'sl', fraction: rem }];
+  if (cfg.dca_enabled) {
+    // SL dari tahap terakhir terisi; lantai MC lama tidak berlaku mode uji.
+    const trig = dcaTriggers(pos, cfg);
+    if (mcUsd != null && trig.slMcUsd != null && mcUsd <= trig.slMcUsd) {
+      return [{ type: 'sl', fraction: rem }];
+    }
+  } else {
+    if (mcUsd != null && mcUsd < cfg.sl_mc_usd) return [{ type: 'mc_floor', fraction: rem }];
+    if (ratio <= 1 - cfg.sl_pct / 100) return [{ type: 'sl', fraction: rem }];
+  }
+  if (pos.tp1Done && mcUsd != null) pos.peakMcUsd = Math.max(pos.peakMcUsd || 0, mcUsd);
   const actions = [];
   let remaining = rem;
   if (!pos.tp1Done && ratio >= 1 + cfg.tp1_pct / 100) {
@@ -37,6 +118,13 @@ export function evaluateExit(pos, price, mcUsd, now, cfg) {
   if (remaining > 0 && (pos.tp1Done || actions.length) && ratio >= 1 + cfg.runner_tp_pct / 100) {
     actions.push({ type: 'runner_tp', fraction: remaining });
     remaining = 0;
+  } else if (remaining > 0 && (pos.tp1Done || actions.length) && cfg.tp2_pct && ratio >= 1 + cfg.tp2_pct / 100) {
+    actions.push({ type: 'tp2', fraction: remaining });
+    remaining = 0;
+  } else if (remaining > 0 && pos.tp1Done && cfg.trailing_pct && mcUsd != null
+      && pos.peakMcUsd && mcUsd <= pos.peakMcUsd * (1 - cfg.trailing_pct / 100)) {
+    actions.push({ type: 'trailing_stop', fraction: remaining });
+    remaining = 0;
   } else if (remaining > 0 && pos.tp1Done && ratio <= 1) {
     actions.push({ type: 'breakeven', fraction: remaining });
     remaining = 0;
@@ -44,33 +132,37 @@ export function evaluateExit(pos, price, mcUsd, now, cfg) {
   return actions;
 }
 
+// Buat rencana DCA baru (belum ada tahap terisi; fillDueStages mengisinya).
 export function openPosition({ id, token, score, now, cfg }) {
+  const levels = dcaLevels(cfg);
   return {
     id, mint: token.mint, name: token.name, symbol: token.symbol,
     pairAddress: token.pairAddress || null,
-    entryAt: now, entryPrice: token.priceUsd, entryMcUsd: token.mcUsd,
-    score, sizeSol: cfg.paper_size_sol, remainingFraction: 1,
-    tp1Done: false, realizedPnlSol: 0,
+    entryAt: null, entryPrice: null, entryMcUsd: null,
+    plannedAt: now, plannedSizeSol: levels.reduce((s, l) => s + l.size, 0),
+    stages: levels.map((l) => ({ levelMc: l.mc, sizeSol: l.size, filled: false, fillPrice: null, fillMcUsd: null, fillAt: null })),
+    score, sizeSol: 0, remainingFraction: 1,
+    tp1Done: false, peakMcUsd: null, realizedPnlSol: 0,
     lastPrice: token.priceUsd, lastMcUsd: token.mcUsd, lastSeenAt: now,
   };
 }
 
-// Terapkan satu aksi exit ke posisi; mengembalikan catatan exit.
 export function applyExit(pos, action, price, mcUsd, now, cfg) {
   const proceeds = exitProceedsSol(pos, action.fraction, price, cfg);
   const pnlSol = exitPnlSol(pos, action.fraction, price, cfg);
+  const filled = filledSizeSol(pos);
   pos.remainingFraction = Math.max(0, +(pos.remainingFraction - action.fraction).toFixed(6));
-  if (action.type === 'tp1') pos.tp1Done = true;
+  if (action.type === 'tp1') { pos.tp1Done = true; pos.peakMcUsd = Math.max(pos.peakMcUsd || 0, mcUsd || 0); }
   pos.realizedPnlSol += pnlSol;
   pos.lastPrice = price; pos.lastMcUsd = mcUsd; pos.lastSeenAt = now;
   const closed = pos.remainingFraction <= 0;
   return {
     event: 'exit', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol,
     reason: action.type, fraction: action.fraction, price, mcUsd,
-    pnlSol, pnlPct: (pnlSol / (pos.sizeSol * action.fraction)) * 100,
+    pnlSol, pnlPct: (pnlSol / (filled * action.fraction)) * 100,
     proceedsSol: proceeds, closed,
     totalPnlSol: closed ? pos.realizedPnlSol : null,
-    totalPnlPct: closed ? (pos.realizedPnlSol / pos.sizeSol) * 100 : null,
+    totalPnlPct: closed ? (pos.realizedPnlSol / filled) * 100 : null,
     score: pos.score, at: now,
   };
 }
@@ -78,12 +170,13 @@ export function applyExit(pos, action, price, mcUsd, now, cfg) {
 export function equitySol(paper, cfg) {
   let eq = paper.cashSol;
   for (const pos of paper.positions) {
-    if (pos.lastPrice) eq += exitProceedsSol(pos, pos.remainingFraction, pos.lastPrice, cfg);
+    if (pos.lastPrice && filledSizeSol(pos) > 0) {
+      eq += exitProceedsSol(pos, pos.remainingFraction, pos.lastPrice, cfg);
+    }
   }
   return eq;
 }
 
-// Statistik dari catatan exit yang menutup posisi penuh.
 export function paperStats(trades) {
   const closed = trades.filter((t) => t.event === 'exit' && t.closed);
   const wins = closed.filter((t) => t.totalPnlSol > 0).length;

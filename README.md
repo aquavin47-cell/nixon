@@ -151,22 +151,38 @@ cluster wallet paralel; timeout 5–8 detik per panggilan eksternal; hasil
 RugCheck/candle di-cache 5 menit per token. Timing per tahap dicatat di log
 (`[nixon] cek CA ... timing: ...`). Uji manual: `node src/index.js --check <CA>`.
 
-## Paper trading
+## Paper trading (mode uji DCA)
 
-Kandidat yang lolos filter ebook dan skor >= `min_score` (default 5)
-dibuka sebagai posisi paper: 0,1 SOL, maks 3 posisi, modal paper 1 SOL,
-satu token satu posisi, tanpa averaging. Harga dipantau tiap siklus
-screening via DexScreener.
+Kandidat yang lolos filter ebook, skor >= `min_score` (default 5), dan
+bukan SKIP membuka **rencana DCA**: total 0,1 SOL, maks 3 rencana aktif,
+modal paper 1 SOL. Tahap beli di level MC ebook: **$20.000 = 0,03 SOL,
+$10.000 = 0,03 SOL, $6.000 = 0,04 SOL**. Tahap yang levelnya sudah
+terlewati saat kandidat ditemukan langsung terisi pada MC aktual;
+tahap berikutnya terisi saat MC menyentuh levelnya pada siklus
+screening 10 menit.
 
-Exit: TP1 +40% jual separuh; sisa runner TP +200% atau keluar impas bila
-harga kembali ke entry setelah TP1; SL -25% penuh atau MC < $6.000, mana
-yang duluan; time-stop 4 hari. Fee simulasi 0,5% per sisi masuk PnL.
+Exit dari **rata-rata entry tertimbang** tahap terisi: TP1 +40% jual
+separuh posisi terisi; sisa runner TP +200% atau keluar impas bila
+harga kembali ke rata-rata setelah TP1 (lantai impas). Di antaranya:
+**TP2 +100%** dari rata-rata menutup semua sisa, dan **trailing stop
+-30% dari MC tertinggi setelah TP1** (peak dilacak persisten) menutup
+sisa bila harga berbalik. **SL -25% dari MC tahap
+terakhir yang terisi** (semua tahap terisi: 25% di bawah $6.000 =
+MC $4.500); lantai MC $6.000 lama tidak lagi jadi SL dalam mode uji
+ini. Time-stop 4 hari dari tahap pertama. Fee simulasi 0,5% per sisi
+tiap tahap dan exit masuk PnL.
 
-Posisi + kas persisten di `data/positions.json`, catatan entry/exit di
-`data/trades.jsonl`. Notifikasi Telegram berprefix `[nixon-paper]`.
-Mini App menampilkan posisi terbuka, riwayat, dan statistik (win rate,
-expectancy, PnL total, modal). Parameter paper di `config.json`
-(`paper_enabled`, `paper_size_sol`, `paper_max_positions`,
-`paper_capital_sol`, `tp1_pct`, `runner_tp_pct`, `sl_pct`, `sl_mc_usd`,
-`time_stop_days`, `fee_pct_per_side`). Paper saja — tidak ada wallet,
-tidak ada uang asli.
+Ini **mode uji** untuk menilai skema DCA + SL dari tahap terakhir.
+Alternatif cadangan bila gagal net profit: tanpa SL persen selama DCA
+berjalan, keluar hanya bila MC jebol di bawah $6.000 setelah tahap
+terakhir terisi, atau time-stop 4 hari.
+
+Rencana/posisi + kas persisten di `data/positions.json` (restart aman),
+catatan tahap/exit di `data/trades.jsonl`. Notifikasi Telegram
+berprefix `[nixon-paper]` tiap rencana, tahap terisi, dan exit.
+Mini App menampilkan tahap terisi, rata-rata entry, trigger TP/SL
+berikutnya, riwayat, dan statistik. Parameter di `config.json`
+(`dca_enabled`, `dca_levels`, `sl_from_last_stage_pct`, `tp1_pct`,
+`tp2_pct`, `trailing_pct`, `runner_tp_pct`, `time_stop_days`, `fee_pct_per_side`,
+`paper_max_positions`, `paper_capital_sol`). Paper saja — tidak ada
+wallet, tidak ada uang asli.

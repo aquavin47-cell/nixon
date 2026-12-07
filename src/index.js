@@ -12,7 +12,7 @@ import { evaluateRugFlags } from './rug.js';
 import { fetchCandles15m } from './candles.js';
 import { makeRpc } from './rpc.js';
 import { startMiniApp } from './miniapp.js';
-import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats } from './paper.js';
+import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats, fillDueStages, dcaTriggers, filledSizeSol } from './paper.js';
 import { startTelegramBot } from './telegram.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -144,12 +144,20 @@ function logTrade(rec) {
   fs.mkdirSync(path.dirname(TRADES_FILE), { recursive: true });
   fs.appendFileSync(TRADES_FILE, JSON.stringify(rec) + '\n');
 }
-const REASON_LABEL = { tp1: 'TP1 +40% (jual separuh)', runner_tp: 'runner TP +200%', breakeven: 'kembali ke entry setelah TP1 (impas)', sl: 'SL -25%', mc_floor: 'MC jebol < $6.000', time_stop: 'time-stop 4 hari' };
+const REASON_LABEL = { tp1: 'TP1 +40% dari rata-rata DCA (jual separuh)', runner_tp: 'runner TP +200% dari rata-rata DCA', tp2: 'TP2 +100% dari rata-rata DCA (tutup semua sisa)', trailing_stop: 'trailing stop -30% dari peak setelah TP1', breakeven: 'kembali ke rata-rata DCA setelah TP1 (impas)', sl: 'SL -25% dari tahap DCA terakhir', mc_floor: 'MC jebol < $6.000', time_stop: 'time-stop 4 hari' };
+const fmtMc = (v) => v == null ? '?' : '$' + Math.round(v).toLocaleString('en-US');
+async function notifyFills(pos, fills) {
+  for (const f of fills) {
+    const trig = dcaTriggers(pos, cfg);
+    logTrade({ event: 'entry', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol, price: f.price, mcUsd: f.mcUsd, sizeSol: f.sizeSol, stage: f.stageIndex + 1, levelMc: f.levelMc, score: pos.score, at: pos.lastSeenAt });
+    await notify(`[nixon-paper] DCA tahap ${f.stageIndex + 1}/${pos.stages.length} terisi ${pos.name} (${pos.symbol}) ${f.sizeSol} SOL\nLevel ${fmtMc(f.levelMc)} · MC aktual ${fmtMc(f.mcUsd)} | terisi ${filledSizeSol(pos).toFixed(2)}/${pos.plannedSizeSol.toFixed(2)} SOL | rata-rata entry ${fmtMc(trig.avgMcUsd)}\nTP1 ${fmtMc(trig.tp1McUsd)} · runner ${fmtMc(trig.runnerMcUsd)} · SL ${fmtMc(trig.slMcUsd)}${trig.nextStage ? ` · tahap berikut ${fmtMc(trig.nextStage.levelMc)} (${trig.nextStage.sizeSol} SOL)` : ' · semua tahap terisi'}\nCA: ${pos.mint}`);
+  }
+}
 function refreshPaperState() {
   const trades = loadTrades();
   state.paper = {
     enabled: cfg.paper_enabled, cashSol: paper.cashSol, equitySol: equitySol(paper, cfg),
-    positions: paper.positions, stats: paperStats(trades),
+    positions: paper.positions.map((p) => ({ ...p, triggers: dcaTriggers(p, cfg), filledSizeSol: filledSizeSol(p) })), stats: paperStats(trades),
     history: trades.slice(-20).reverse(),
   };
 }
@@ -167,6 +175,9 @@ async function monitorPaper(tokens) {
     const t = byMint.get(pos.mint);
     if (!t || !t.priceUsd) continue;
     pos.lastPrice = t.priceUsd; pos.lastMcUsd = t.mcUsd; pos.lastSeenAt = now;
+    const fills = fillDueStages(pos, t.priceUsd, t.mcUsd, now, cfg)
+      .filter((f) => { if (paper.cashSol >= f.costSol) { paper.cashSol -= f.costSol; return true; } const st = pos.stages[f.stageIndex]; st.filled = false; st.fillPrice = st.fillMcUsd = st.fillAt = null; return false; });
+    if (fills.length) await notifyFills(pos, fills);
     for (const action of evaluateExit(pos, t.priceUsd, t.mcUsd, now, cfg)) {
       const rec = applyExit(pos, action, t.priceUsd, t.mcUsd, now, cfg);
       paper.cashSol += rec.proceedsSol;
@@ -186,13 +197,13 @@ async function paperEntries(send) {
     if (paper.positions.length >= cfg.paper_max_positions) break;
     if (paper.positions.some((p) => p.mint === t.mint)) continue;
     if (!t.priceUsd) continue;
-    const cost = entryCostSol(cfg.paper_size_sol, cfg);
-    if (paper.cashSol < cost) break;
     const pos = openPosition({ id: paper.nextId++, token: t, score: c.score, now: Date.now(), cfg });
-    paper.cashSol -= cost;
+    if (paper.cashSol < entryCostSol(pos.plannedSizeSol, cfg)) break;
     paper.positions.push(pos);
-    logTrade({ event: 'entry', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol, price: pos.entryPrice, mcUsd: pos.entryMcUsd, sizeSol: pos.sizeSol, score: pos.score, at: pos.entryAt });
-    await notify(`[nixon-paper] ENTRY ${pos.name} (${pos.symbol}) ${pos.sizeSol} SOL\nMC $${Math.round(pos.entryMcUsd).toLocaleString('en-US')} | skor ${pos.score}/10\nTP1 +${cfg.tp1_pct}% separuh, runner +${cfg.runner_tp_pct}%, SL -${cfg.sl_pct}% / MC < $${cfg.sl_mc_usd.toLocaleString('en-US')}, time-stop ${cfg.time_stop_days} hari\nCA: ${pos.mint}`);
+    const fills = fillDueStages(pos, t.priceUsd, t.mcUsd, Date.now(), cfg);
+    for (const f of fills) paper.cashSol -= f.costSol;
+    await notify(`[nixon-paper] RENCANA DCA ${pos.name} (${pos.symbol}) total ${pos.plannedSizeSol} SOL\nTahap: ${pos.stages.map((x) => `${fmtMc(x.levelMc)}=${x.sizeSol}`).join(' · ')} | MC kini ${fmtMc(t.mcUsd)} | skor ${pos.score}/10\nTP1 +${cfg.tp1_pct}% separuh dari rata-rata, runner +${cfg.runner_tp_pct}%, SL -${cfg.sl_from_last_stage_pct}% dari tahap terakhir, time-stop ${cfg.time_stop_days} hari\nCA: ${pos.mint}`);
+    await notifyFills(pos, fills);
   }
   savePaper();
 }
@@ -337,7 +348,7 @@ if (ONCE) {
 }
 
 console.log(`[nixon] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd}, umur ${cfg.age_min_days}-${cfg.age_max_days} hari, skor >=${cfg.min_score}, tiap ${cfg.interval_min} mnt, dedupe ${cfg.dedupe_hours}j`);
-if (cfg.paper_enabled) console.log(`[nixon-paper] aktif: size ${cfg.paper_size_sol} SOL, maks ${cfg.paper_max_positions} posisi, kas ${paper.cashSol.toFixed(4)} SOL, posisi terbuka ${paper.positions.length}`);
+if (cfg.paper_enabled) console.log(`[nixon-paper] aktif mode DCA: tahap ${cfg.dca_levels.map((l) => '$' + l.mc + '=' + l.size).join('/')}, maks ${cfg.paper_max_positions} rencana, kas ${paper.cashSol.toFixed(4)} SOL, rencana aktif ${paper.positions.length}`);
 refreshPaperState();
 startMiniApp({ port: cfg.miniapp_port, getState: () => state });
 startTelegramBot({

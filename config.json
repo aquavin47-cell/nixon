@@ -29,5 +29,23 @@
   "fee_pct_per_side": 0.5,
   "rug_top_holder_min_sol": 2,
   "rug_wallet_max_pct": 5,
-  "rug_max_flags": 1
+  "rug_max_flags": 1,
+  "dca_enabled": true,
+  "dca_levels": [
+    {
+      "mc": 20000,
+      "size": 0.03
+    },
+    {
+      "mc": 10000,
+      "size": 0.03
+    },
+    {
+      "mc": 6000,
+      "size": 0.04
+    }
+  ],
+  "sl_from_last_stage_pct": 25,
+  "tp2_pct": 100,
+  "trailing_pct": 30
 }
