@@ -1,21 +1,14 @@
 {
-  "dependencies": {
-    "@pump-fun/pump-swap-sdk": "^2.1.0",
-    "@solana/spl-token": "^0.4.13",
-    "@solana/web3.js": "^1.98.0",
-    "bn.js": "^5.2.1",
-    "bs58": "^6.0.0"
-  },
-  "description": "Replika play wallet choomr \u2014 momentum scalper 60-detik, dua venue (PumpSwap + bonding curve). Paper (DRY_RUN) default; live via PumpSwap SDK (PumpSwap saja).",
+  "description": "Bot screening kandidat dip token migrasi (ebook Kureen): skor 1-10, notifikasi Telegram, Mini App. Bukan trading bot.",
   "engines": {
     "node": ">=22"
   },
   "main": "src/index.js",
   "name": "nixon",
   "scripts": {
-    "demo": "NIXON_DEMO=1 node src/index.js",
+    "demo": "node src/index.js --demo",
     "start": "node src/index.js --nixon",
-    "test": "node test/strategy.test.js && node test/logger.test.js && node src/index.js --demo"
+    "test": "node test/screen.test.js && node src/index.js --demo"
   },
   "type": "module",
   "version": "0.1.0"

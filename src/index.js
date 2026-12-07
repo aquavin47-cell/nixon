@@ -1,184 +1,213 @@
+// kureen — bot screening kandidat dip token migrasi (ebook Kureen).
+// Notifikasi Telegram + Mini App. BUKAN trading bot: tidak ada entry/exit,
+// tidak ada wallet, tidak ada kontrol trading.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkTrigger, checkExit } from './strategy.js';
-import { startMiniApp } from './miniapp/server.js';
-import { applyParamsPatch } from './config.js';
-import { readTrades } from './logger.js';
+import { passesFilter, buildChecklist, scoreChecklist, formatReport, socialsOf } from './screen.js';
+import { fetchRugCheck, top10FromRugCheck } from './rugcheck.js';
+import { checkClusters } from './cluster.js';
+import { checkNarrative } from './narrative.js';
+import { makeRpc } from './rpc.js';
+import { startMiniApp } from './miniapp.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
-const OVERRIDE = path.join(ROOT, 'data', 'params.override.json');
-try { applyParamsPatch(cfg, JSON.parse(fs.readFileSync(OVERRIDE, 'utf8'))); } catch {}
 for (const line of (fs.existsSync(path.join(ROOT, '.env')) ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : '').split('\n')) {
   const m = line.match(/^([A-Z_]+)=(.*)$/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim();
 }
-const DEMO = process.argv.includes('--demo') || process.env.NIXON_DEMO === '1';
-const DATA = path.join(ROOT, DEMO ? 'data-demo' : 'data');
-fs.mkdirSync(DATA, { recursive: true });
+const DEMO = process.argv.includes('--demo');
+const ONCE = process.argv.includes('--once');
+const SEEN_FILE = path.join(ROOT, 'data', 'seen.json');
+const CAND_FILE = path.join(ROOT, 'data', 'candidates.json');
+const REGISTRY_FILE = path.join(ROOT, 'data', 'registry.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const state = { status: 'mulai', lastRunAt: null, lastChecked: 0, lastNew: 0, candidates: loadJson(CAND_FILE, []) };
+
+function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
+function saveJson(file, data) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data, null, 1)); }
+
 async function getJson(url) {
   const r = await fetch(url, { headers: { accept: 'application/json' } });
-  if (!r.ok) throw new Error(`${r.status}`);
+  if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 }
-async function notify(text) {
-  const token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chat || DEMO) { console.log(text); return; }
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
-  }).catch(() => {});
-}
-function logTrade(obj) {
-  fs.appendFileSync(path.join(DATA, 'trades.jsonl'), JSON.stringify({ ts: new Date().toISOString(), mode: 'paper', ...obj }) + '\n');
-}
 
-// Registry token: poolAddress -> {mint,name,fdvUsd,lastSeen}
-const registry = new Map();
-const positions = new Map();
-const cooldownUntil = new Map();
-let capital = cfg.capital_sol, seq = 0;
-
+// Discovery gratis DexScreener: profiles + boosts (metadata + sosial).
 async function discover() {
-  let added = 0;
   const meta = new Map();
   for (const url of [
+    'https://api.dexscreener.com/token-profiles/latest/v1',
     'https://api.dexscreener.com/token-boosts/top/v1',
     'https://api.dexscreener.com/token-boosts/latest/v1',
-    'https://api.dexscreener.com/token-profiles/latest/v1',
   ]) {
     try {
       for (const p of await getJson(url)) {
-        if (p.chainId === 'solana' && p.tokenAddress) meta.set(p.tokenAddress, true);
+        if (p.chainId !== 'solana' || !p.tokenAddress) continue;
+        const cur = meta.get(p.tokenAddress) || { description: '', links: [] };
+        if (p.description && p.description.length > cur.description.length) cur.description = p.description;
+        for (const l of p.links || []) if (!cur.links.some((x) => x.url === l.url)) cur.links.push(l);
+        meta.set(p.tokenAddress, cur);
       }
-    } catch (e) { console.log(`[nixon] discovery gagal: ${e.message}`); }
-    await sleep(500);
+    } catch (e) { console.log(`[kureen] discovery gagal: ${e.message}`); }
+    await sleep(300);
   }
+  return meta;
+}
+
+// Batch pair DexScreener (maks 30 mint/panggilan): MC, volume, tx, umur pair, venue.
+async function enrich(meta) {
   const mints = [...meta.keys()];
+  const out = [];
   for (let i = 0; i < mints.length; i += 30) {
     let pairs = [];
     try { pairs = await getJson(`https://api.dexscreener.com/tokens/v1/solana/${mints.slice(i, i + 30).join(',')}`); }
-    catch (e) { console.log(`[nixon] discovery batch gagal: ${e.message}`); continue; }
+    catch (e) { console.log(`[kureen] batch gagal: ${e.message}`); continue; }
     const best = new Map();
     for (const p of pairs || []) {
-      const mint = p.baseToken?.address; if (!mint || !p.pairAddress) continue;
+      const mint = p.baseToken?.address; if (!mint) continue;
       const liq = p.liquidity?.usd || 0;
       if (!best.has(mint) || liq > best.get(mint).liq) best.set(mint, { p, liq });
     }
     for (const [mint, { p }] of best) {
-      const fdv = p.marketCap ?? p.fdv ?? 0;
-      if (fdv < cfg.mc_min_usd * 0.6 || fdv > cfg.mc_max_usd * 1.6) continue;
-      if (!registry.has(p.pairAddress)) added++;
-      registry.set(p.pairAddress, { mint, name: `${p.baseToken?.symbol || '?'} / SOL`, fdvUsd: fdv, lastSeen: Date.now() });
+      const m = meta.get(mint) || { description: '', links: [] };
+      const links = [...m.links];
+      for (const w of p.info?.websites || []) if (!links.some((x) => x.url === w.url)) links.push({ label: w.label || 'Website', url: w.url });
+      for (const s of p.info?.socials || []) if (!links.some((x) => x.url === s.url)) links.push({ type: s.type, url: s.url });
+      out.push({
+        mint, pairAddress: p.pairAddress || null,
+        name: p.baseToken?.name || '?', symbol: p.baseToken?.symbol || '?',
+        description: m.description, links,
+        mcUsd: p.marketCap ?? p.fdv ?? 0,
+        volumeH24Usd: p.volume?.h24 ?? 0,
+        txnsH24: { buys: p.txns?.h24?.buys ?? null, sells: p.txns?.h24?.sells ?? null },
+        ageDays: p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 86400e3 : null,
+        venue: p.dexId,
+      });
     }
-    await sleep(500);
+    await sleep(300);
   }
-  for (const [k, v] of registry) if (Date.now() - v.lastSeen > 12 * 3600e3 && !positions.has(k)) registry.delete(k);
-  console.log(`[nixon] screening: registry ${registry.size} token (+${added} baru), posisi ${positions.size}`);
+  return out;
 }
 
-async function fetchCandles(pool) {
-  const d = await getJson(`https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool}/ohlcv/minute?aggregate=1&limit=100`);
-  return (d.data?.attributes?.ohlcv_list || []).slice().reverse()
-    .map((r) => ({ ts: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
+async function notify(text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chat || ONCE) { console.log(text); return; }
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+  });
+  if (!r.ok) console.log(`[kureen] telegram gagal ${r.status}`);
 }
 
-let candleFails = 0;
-async function poll() {
-  const entries = [...registry.entries()].sort((a, b) => (positions.has(b[0]) ? 1 : 0) - (positions.has(a[0]) ? 1 : 0));
-  let fetched = 0;
-  for (const [pool, tok] of entries) {
-    const isPos = positions.has(pool);
-    if (!isPos && (tok.fdvUsd < cfg.mc_min_usd || tok.fdvUsd > cfg.mc_max_usd)) continue;
-    if (!isPos && fetched >= 12) continue;
-    fetched++;
-    let candles;
-    try { candles = await fetchCandles(pool); } catch (e) { candleFails++; await sleep(5000); continue; }
-    await sleep(5000);
-    if (candles.length < 41) continue;
-    const last = candles[candles.length - 1];
-    const mc = tok.fdvUsd; // FDV screening terakhir; entry dicek ulang dari skala harga
-    const pos = positions.get(pool);
-    if (pos) {
-      const ex = checkExit(pos, last.c, Date.now(), cfg);
-      pos.peakPct = Math.max(pos.peakPct || 0, ex.pnlPct);
-      if (ex.exit) {
-        const pnlSol = pos.sizeSol * ((ex.pnlPct - cfg.fee_pct) / 100);
-        capital += pnlSol;
-        logTrade({ event: 'close', ...pos, symbol: pos.name, venue: 'momentum', entryNo: 1, entryPriceUsd: pos.entryPrice, exitPriceUsd: last.c, exitMcUsd: Math.round(pos.entryMcUsd * last.c / pos.entryPrice), entrySol: pos.sizeSol, solOut: pos.sizeSol + pos.sizeSol * ((ex.pnlPct - cfg.fee_pct) / 100), holdMs: Date.now() - pos.openedAtMs, supportMcUsd: pos.entryMcUsd, exitPrice: last.c, reason: ex.reason, pnlPct: ex.pnlPct - cfg.fee_pct, pnlSol, holdMin: Math.round((Date.now() - pos.openedAtMs) / 60000) });
-        console.log(`[exit] ${pos.name} ${ex.reason} PnL ${pnlSol >= 0 ? '+' : ''}${pnlSol.toFixed(4)} SOL (${(ex.pnlPct - cfg.fee_pct).toFixed(1)}%) modal ${capital.toFixed(4)}`);
-        if (cfg.notify_entry_exit) await notify(`[nixon-momentum] EXIT ${pos.name} ${ex.reason} PnL ${pnlSol >= 0 ? '+' : ''}${pnlSol.toFixed(4)} SOL (${(ex.pnlPct - cfg.fee_pct).toFixed(1)}%)`);
-        positions.delete(pool);
-        cooldownUntil.set(pool, Date.now() + cfg.cooldown_min * 60000);
-      }
-      continue;
-    }
-    if (positions.size >= cfg.max_positions) continue;
-    if (mc < cfg.mc_min_usd || mc > cfg.mc_max_usd) continue;
-    if ((cooldownUntil.get(pool) || 0) > Date.now()) continue;
-    const t = checkTrigger(candles, cfg);
-    if (!t.fire) continue;
-    const posNew = {
-      positionId: `pos-${Date.now()}-${++seq}`, pool, mint: tok.mint, name: tok.name,
-      entryPrice: last.c, entryMcUsd: Math.round(mc), sizeSol: cfg.size_sol,
-      openedAtMs: Date.now(), rsi: Math.round(t.rsi * 10) / 10, volumeRatio: Math.round(t.volumeRatio * 10) / 10,
+const rpc = makeRpc(cfg);
+
+// Registry persisten: discovery DexScreener (profiles/boosts) didominasi token
+// baru/hype, sedangkan band ebook umur 1-4 hari. Token PumpSwap yang terlihat
+// hari ini disimpan dan dicek ulang tiap siklus sampai umurnya masuk band;
+// entri >6 hari dibuang. Tanpa ini kandidat hampir tidak pernah muncul.
+function mergeRegistry(meta) {
+  const reg = loadJson(REGISTRY_FILE, {});
+  const now = Date.now();
+  for (const [mint, m] of meta) {
+    const cur = reg[mint] || { firstSeen: now, description: '', links: [] };
+    if (m.description && m.description.length > (cur.description || '').length) cur.description = m.description;
+    for (const l of m.links || []) if (!cur.links.some((x) => x.url === l.url)) cur.links.push(l);
+    reg[mint] = cur;
+  }
+  for (const mint of Object.keys(reg)) if (now - reg[mint].firstSeen > 6 * 86400e3) delete reg[mint];
+  const entries = Object.entries(reg).sort((a, b) => b[1].firstSeen - a[1].firstSeen).slice(0, 400);
+  const pruned = Object.fromEntries(entries);
+  saveJson(REGISTRY_FILE, pruned);
+  return new Map(entries.map(([mint, v]) => [mint, { description: v.description || '', links: v.links || [] }]));
+}
+
+async function runOnce() {
+  const meta = mergeRegistry(await discover());
+  const tokens = await enrich(meta);
+  const filtered = tokens.filter((t) => passesFilter(t, cfg));
+  // Prioritaskan volume terbesar untuk cek on-chain (RPC publik terbatas).
+  filtered.sort((a, b) => b.volumeH24Usd - a.volumeH24Usd);
+  const toCheck = filtered.slice(0, cfg.max_onchain_checks_per_cycle);
+
+  const seen = loadJson(SEEN_FILE, {});
+  const cutoff = Date.now() - cfg.dedupe_hours * 3600e3;
+  const candidates = [];
+  let clusterChecks = 0;
+  for (const t of toCheck) {
+    // RugCheck dulu (top holder + owner, dev, LP, insider), RPC untuk
+    // mint/freeze + fallback Top10, cluster sumber dana untuk kandidat
+    // teratas saja (hemat kuota RPC), proxy keberadaan akun X/website.
+    const rug = await fetchRugCheck(t.mint);
+    const rpcCheck = await rpc.checkToken(t.mint, t.pairAddress);
+    const rugTop = top10FromRugCheck(rug, t.pairAddress);
+    const onchain = {
+      mintRevoked: rpcCheck.mintRevoked ?? rug?.mintRevoked ?? null,
+      freezeRevoked: rpcCheck.freezeRevoked ?? rug?.freezeRevoked ?? null,
+      top10Pct: rugTop.top10Pct ?? rpcCheck.top10Pct,
+      top1Pct: rugTop.top1Pct ?? rpcCheck.top1Pct,
+      lpSeparated: rugTop.top10Pct != null ? rugTop.lpSeparated : rpcCheck.lpSeparated,
     };
-    positions.set(pool, posNew);
-    logTrade({ event: 'open', ...posNew, symbol: tok.name, venue: 'momentum', entryNo: 1, entryPriceUsd: last.c, entrySol: cfg.size_sol, supportMcUsd: posNew.entryMcUsd, touches: posNew.rsi });
-    console.log(`[entry] ${tok.name} ${cfg.size_sol} SOL MC $${Math.round(mc)} RSI ${posNew.rsi} vol ${posNew.volumeRatio}x`);
-    if (cfg.notify_entry_exit) await notify(`[nixon-momentum] ENTRY ${tok.name} ${cfg.size_sol} SOL MC $${Math.round(mc)} RSI ${posNew.rsi} volume ${posNew.volumeRatio}x SL -${cfg.sl_pct}% TP +${cfg.tp_pct}%`);
+    let cluster = null;
+    if (clusterChecks < cfg.max_cluster_checks_per_cycle && rugTop.holders.length) {
+      clusterChecks++;
+      cluster = await checkClusters(rpc, rugTop.holders, cfg.cluster_wallets).catch(() => null);
+    }
+    const narrative = await checkNarrative(socialsOf(t));
+    const checklist = buildChecklist(t, { onchain, rug, cluster, narrative }, cfg);
+    const score = scoreChecklist(checklist);
+    candidates.push({ token: t, onchain, rug, cluster, narrative, checklist, score, foundAt: Date.now() });
   }
+  candidates.sort((a, b) => b.score - a.score);
+  const fresh = candidates.filter((c) => c.score >= cfg.min_score && !(seen[c.token.mint] > cutoff));
+  const send = fresh.slice(0, cfg.max_reports_per_cycle);
+
+  state.lastRunAt = Date.now();
+  state.lastChecked = tokens.length;
+  state.lastNew = send.length;
+  state.status = 'online';
+  if (candidates.length) {
+    const merged = [...candidates, ...state.candidates.filter((c) => !candidates.some((n) => n.token.mint === c.token.mint))].slice(0, 50);
+    state.candidates = merged;
+    saveJson(CAND_FILE, merged);
+  }
+  console.log(`[kureen] ${tokens.length} token dicek, ${filtered.length} lolos filter ebook, ${candidates.length} dicek on-chain, ${send.length} kandidat baru dikirim (skor >=${cfg.min_score})`);
+  for (const c of send) {
+    await notify(formatReport(c));
+    seen[c.token.mint] = Date.now();
+  }
+  if (send.length) saveJson(SEEN_FILE, seen);
+  return { checked: tokens.length, filtered: filtered.length, candidates, sent: send.length };
 }
 
 if (DEMO) {
-  // Candle naik bertahap lalu breakout volume besar, kemudian TP.
-  const candles = [];
-  let p = 100;
-  for (let i = 0; i < 45; i++) { const o = p; p *= i % 2 === 1 ? 0.995 : 1.006; candles.push({ o, h: Math.max(o, p) * 1.002, l: Math.min(o, p) * 0.998, c: p, v: 1000 }); }
-  const prevHigh = candles[candles.length - 1].h;
-  candles.push({ o: p, h: prevHigh * 1.03, l: p * 0.999, c: prevHigh * 1.025, v: 3500 });
-  const t = checkTrigger(candles, cfg);
-  const entry = candles[candles.length - 1].c;
-  const ex = checkExit({ entryPrice: entry, openedAtMs: Date.now() }, entry * 1.31, Date.now(), cfg);
-  console.log(`[demo] trigger=${t.fire} rsi=${t.rsi.toFixed(1)} volRatio=${t.volumeRatio.toFixed(1)} exit=${ex.reason}`);
-  console.log(t.fire && ex.reason === 'take_profit' ? '[demo] PASS' : '[demo] FAIL');
-  process.exit(t.fire && ex.reason === 'take_profit' ? 0 : 1);
+  const mock = {
+    mint: 'DemoKureen111111111111111111111111111111pump', pairAddress: 'DemoPair111',
+    name: 'Demo Meme', symbol: 'DEMO', description: 'meme demo',
+    links: [{ type: 'twitter', url: 'https://x.com/demo' }, { type: 'telegram', url: 'https://t.me/demo' }],
+    mcUsd: 9800, volumeH24Usd: 4200, txnsH24: { buys: 120, sells: 90 }, ageDays: 2.3, venue: 'pumpswap',
+  };
+  const onchain = { mintRevoked: true, freezeRevoked: true, top10Pct: 18.4, top1Pct: 4.2, lpSeparated: true };
+  const rug = { scoreNormalised: 5, risks: [], lpLockedPct: 100, creatorBalancePct: 0.4, creatorTokens: [], creator: 'DevDemo', topHolders: [], insiderNetworks: [], graphInsidersDetected: 0, totalHolders: 320 };
+  const cluster = { checkedWallets: 6, knownSources: 5, freshWallets: 1, largestClusterPct: 0, largestClusterWallets: 0, freshCluster: false, clusters: [] };
+  const narrative = { xStatus: 'ada', websiteStatus: null };
+  const checklist = buildChecklist(mock, { onchain, rug, cluster, narrative }, cfg);
+  const score = scoreChecklist(checklist);
+  console.log(formatReport({ token: mock, onchain, rug, cluster, checklist, score }));
+  const ok = passesFilter(mock, cfg) && score >= 9;
+  console.log(ok ? '[demo] PASS' : '[demo] FAIL');
+  process.exit(ok ? 0 : 1);
 }
 
-if (!cfg.dry_run) { console.log('[nixon] LIVE belum didukung, bot hanya dry run.'); process.exit(1); }
-console.log(`[nixon] play=momentum dry run: MC $${cfg.mc_min_usd}-${cfg.mc_max_usd} RSI ${cfg.rsi_min}-${cfg.rsi_max} vol>=${cfg.volume_mult}x SL -${cfg.sl_pct}% TP +${cfg.tp_pct}% size ${cfg.size_sol} SOL maks ${cfg.max_positions} posisi modal paper ${cfg.capital_sol} SOL`);
-startMiniApp(() => ({
-  play: 'momentum', dryRun: cfg.dry_run, config: cfg, capitalSol: +capital.toFixed(4),
-  registrySize: registry.size,
-  positions: [...positions.values()].map((p) => ({ symbol: p.name, supportMcUsd: p.entryMcUsd, touches: p.rsi, pnlPct: null })),
-}), cfg.miniapp_port || 8788, () => process.exit(0), {
-  saveParams: (patch) => {
-    const r = applyParamsPatch(cfg, patch);
-    if (r.ok) { fs.mkdirSync(path.dirname(OVERRIDE), { recursive: true }); fs.writeFileSync(OVERRIDE, JSON.stringify(r.applied)); }
-    return r;
-  },
-});
-let lastMorningDay = '';
-setInterval(async () => {
-  if (!cfg.morning_report) return;
-  const now = new Date();
-  const wib = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
-  const day = wib.toISOString().slice(0, 10);
-  if (wib.getHours() !== 7 || lastMorningDay === day) return;
-  lastMorningDay = day;
-  const closes = readTrades(DATA).filter((t) => t.event === 'close' && Date.now() - new Date(t.ts).getTime() < 24 * 3600e3);
-  const wins = closes.filter((t) => (t.pnlSol || 0) > 0).length;
-  const pnl = closes.reduce((s2, t) => s2 + (t.pnlSol || 0), 0);
-  await notify(`[nixon-momentum] Laporan pagi: ${closes.length} posisi tertutup 24j, menang ${wins}, PnL ${pnl >= 0 ? '+' : ''}${pnl.toFixed(4)} SOL, modal paper ${capital.toFixed(4)} SOL. Sampel ${closes.length} trade.`);
-}, 60000);
-await discover().catch((e) => console.log(`[nixon] error ${e.message}`));
-let lastScreen = Date.now();
-for (;;) {
-  await poll().catch((e) => console.log(`[nixon] error ${e.message}`));
-  if (Date.now() - lastScreen >= cfg.screen_interval_min * 60000) {
-await discover().catch((e) => console.log(`[nixon] error ${e.message}`));
-    lastScreen = Date.now();
-  }
-  await sleep(cfg.poll_sec * 1000);
+if (ONCE) {
+  // Smoke satu siklus: laporan dicetak, tidak kirim Telegram sungguhan.
+  const r = await runOnce();
+  console.log(`[kureen] smoke selesai: ${r.checked} dicek, ${r.filtered} lolos filter, ${r.candidates.length} kandidat on-chain, ${r.sent} laporan (dry print)`);
+  process.exit(0);
 }
+
+console.log(`[kureen] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd}, umur ${cfg.age_min_days}-${cfg.age_max_days} hari, skor >=${cfg.min_score}, tiap ${cfg.interval_min} mnt, dedupe ${cfg.dedupe_hours}j`);
+startMiniApp({ port: cfg.miniapp_port, getState: () => state });
+await runOnce().catch((e) => console.log(`[kureen] error: ${e.message}`));
+setInterval(() => runOnce().catch((e) => console.log(`[kureen] error: ${e.message}`)), cfg.interval_min * 60000);

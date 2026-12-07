@@ -1,17 +1,108 @@
-# nixon — play momentum (dry run)
+# kureen — screening dip token migrasi (ebook Kureen)
 
-Seluruh isi nixon diganti play momentum buy 2026-12-06 (sebelumnya support bounce).
-Backtest awal resep ini: 36 trade, WR 41,7%, expectancy +2,81%/trade
-(sampel kecil, bias survivorship — dry run ini validasinya).
+Bot **notifikasi kandidat** ke Telegram + Mini App. Bukan trading bot: tidak ada
+entry/exit, tidak ada wallet, tidak ada kontrol trading. Fokus hanya filter
+ebook *Panduan Degen Meme Solana* (Kureen), tanpa tambahan strategi lain.
 
-Aturan: token MC $5.000-50.000, TF1m EMA9>EMA21 menanjak, harga di atas EMA9,
-RSI 55-70, volume candle >=2x rata-rata 20, candle hijau tutup dekat high
-menembus high candle sebelumnya. Exit SL -15%, TP +30% (RR 1:2), time-stop
-120 menit. Size 0,1 SOL, maks 3 posisi, modal paper 1 SOL, cooldown 30 menit,
-biaya simulasi 1% round-trip.
+## Filter (dari ebook)
 
-Data GeckoTerminal gratis (discovery tiap 10 menit, candle 1 menit) — tanpa
-kredit CoinGecko. Mini App port 8788 (kalender PnL, riwayat, Ubah Strategi
-berlaku langsung). Telegram: entry/exit + laporan pagi 07:00 WIB.
-Live tidak didukung; dry_run=false membuat bot menolak jalan.
-Hanya user yang mengubah parameter/mode.
+**Dip token migrasi**
+- Token pump.fun sudah migrasi (venue PumpSwap)
+- MC $6K–$15K, umur 1–4 hari
+- Volume masih ada (ambang operasional: volume 24 jam ≥ $500, di `config.json`)
+- Meme/tema jelas, ada sosial/komunitas
+- Aktivitas beli dari wallet asli, bukan hanya bot
+- Distribusi wallet sehat
+- Level pantau entry $20K / $10K / $6K (ditampilkan di laporan)
+
+**Verifikasi**
+- Proof post/sumber X, engagement organik, narasi fase awal–tengah,
+  koin paling orisinal, komunitas bikin konten sendiri
+- LP dipisah dari top holder; Top10 tanpa LP <20–25%;
+  tidak ada wallet non-LP >5–10%; dev kecil + riwayat bersih
+- Mint revoked, freeze revoked, LP burned/locked, bundle/sniper rendah
+- Bubblemap tersebar, cluster terbesar kecil, tidak ada cluster fresh wallet
+  satu sumber, dev tidak terhubung banyak holder besar
+
+## Sumber verifikasi
+
+1. **DexScreener** (gratis): discovery profiles/boosts + batch pair
+   (MC, volume, tx beli/jual, umur pair, venue, link sosial). Registry
+   persisten `data/registry.json`: token yang terlihat disimpan dan dicek
+   ulang tiap siklus sampai umurnya masuk band 1–4 hari — discovery
+   DexScreener didominasi token baru/hype, tanpa registry kandidat langka.
+2. **RugCheck API** (gratis, `api.rugcheck.xyz`): skor risiko, daftar risiko,
+   LP locked %, saldo + riwayat token dev, top holder beserta owner
+   (LP dikeluarkan dari Top10), insider networks, jumlah holder.
+3. **RPC Solana publik**: mint/freeze authority, fallback Top10
+   (`getTokenLargestAccounts` sering kena limit di RPC publik — RugCheck
+   jadi sumber utama Top10), dan cluster sumber dana: untuk maks 3 kandidat
+   teratas per siklus, maks 6 wallet top holder ditelusuri sumber dana SOL
+   masuk pertamanya (`getSignaturesForAddress` + parse tx pertama),
+   dikelompokkan per sumber sama, dihitung % supply cluster terbesar dan
+   wallet fresh (aktivitas pertama <7 hari).
+4. **Proxy narasi**: keberadaan akun X/website dari link DexScreener dicek
+   lewat status HTTP publik (200 ada / 404 tidak ada), tanpa login,
+   kredensial, atau scraping isi. Link X selalu disertakan di laporan
+   agar user sekali klik untuk cek manual.
+
+Semua panggilan berjeda dengan retry terbatas dan fallback endpoint;
+gagal/limit → item berstatus "belum terverifikasi", tidak dikarang lolos.
+
+## Skor pantau 1–10
+
+Bobot total 10, hanya item otomatis/proxy:
+MC 0,75 · umur 0,75 · volume 0,75 · sosial 0,5 · akun X ada 0,5 ·
+aktivitas beli 0,75 · Top10 1,5 (penuh <20%, setengah 20–25%, bobot
+dipotong setengah bila LP belum terpisah) · wallet terbesar 0,5 ·
+dev kecil 0,5 · mint revoked 0,75 · freeze revoked 0,75 · LP locked 0,5 ·
+skor RugCheck 1 (penuh ≤10, setengah 11–30) · cluster terbesar 0,5
+(penuh <5% supply, setengah 5–10%). Item manual murni tidak
+menambah/mengurangi skor. Kandidat dikirim bila skor ≥ `min_score`
+(default 5).
+
+## Batas otomatisasi (jujur)
+
+Proxy, bukan bukti: umur memakai umur pair PumpSwap (≈ sejak migrasi, token
+bisa lebih tua); aktivitas beli memakai jumlah tx DexScreener; akun X ada
+bukan proof post asli; insider RugCheck adalah proxy bundle/sniper;
+cluster hanya dari maks 6 wallet top dan hanya wallet dengan <100 signature
+yang sumber dana pertamanya bisa ditelusuri — wallet aktif/lama sumbernya
+tidak diketahui, dan 0 sumber diketahui berarti cluster belum terverifikasi.
+Akun pool hanya dikeluarkan dari Top10 bila teridentifikasi (owner = pair,
+akun AMM dikenal, atau liquidity account market); bila tidak, laporan
+menandai "LP belum terpisah" dan skor konservatif.
+
+**Belum terverifikasi — cek manual**: meme/tema jelas, isi proof post X,
+engagement organik, fase narasi, orisinalitas, konten komunitas, dan
+bubblemap penuh. Riwayat dev bergantung ketersediaan data RugCheck
+(`creatorTokens` bisa kosong).
+
+## Cara jalan
+
+```bash
+cp .env.example .env   # isi TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID
+npm test               # test offline + demo
+npm run once           # satu siklus screening, laporan dicetak (tanpa Telegram)
+npm start              # screening tiap 10 mnt + Mini App :8789
+```
+
+Tanpa `.env`, laporan dicetak ke log. Screening berkala 10 menit,
+dedupe 24 jam per mint, maks 8 cek kandidat, 3 cek cluster, dan 5 laporan
+per siklus (bisa diubah di `config.json`).
+
+Mini App: `http://<host>:8789` — daftar kandidat terakhir + skor + checklist
++ status bot. Tanpa kontrol trading.
+
+pm2:
+
+```bash
+pm2 start src/index.js --name kureen -- --kureen
+pm2 save
+```
+
+Log berprefix `[kureen]`. Data runtime di `data/` (`seen.json`,
+`candidates.json`, `registry.json`), tidak masuk git.
+
+Skor dan laporan ini bahan pantau, bukan sinyal beli. Item ⚠️ wajib dicek
+manual sebelum keputusan apa pun.
