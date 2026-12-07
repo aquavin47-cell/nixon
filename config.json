@@ -6,7 +6,7 @@
   "interval_min": 10,
   "max_cluster_checks_per_cycle": 3,
   "max_onchain_checks_per_cycle": 8,
-  "max_reports_per_cycle": 5,
+  "max_reports_per_cycle": 8,
   "mc_max_usd": 15000,
   "mc_min_usd": 6000,
   "min_score": 5,
