@@ -166,10 +166,12 @@ separuh posisi terisi; sisa runner TP +200% atau keluar impas bila
 harga kembali ke rata-rata setelah TP1 (lantai impas). Di antaranya:
 **TP2 +100%** dari rata-rata menutup semua sisa, dan **trailing stop
 -30% dari MC tertinggi setelah TP1** (peak dilacak persisten) menutup
-sisa bila harga berbalik. **SL -25% dari MC tahap
-terakhir yang terisi** (semua tahap terisi: 25% di bawah $6.000 =
-MC $4.500); lantai MC $6.000 lama tidak lagi jadi SL dalam mode uji
-ini. Time-stop 4 hari dari tahap pertama. Fee simulasi 0,5% per sisi
+sisa bila harga berbalik. **SL langsung aktif setiap buy dan menyesuaikan persen tahap
+terakhir yang terisi**: tahap $20.000 SL -60%, tahap $10.000 SL -50%,
+tahap $6.000 SL -25% dari MC isian tahap itu (isian persis level:
+SL $8.000 → $5.000 → $4.500), sehingga tahap DCA berikut tercapai
+sebelum SL pada penurunan bertahap. Lantai MC $6.000 lama tidak lagi
+jadi SL dalam mode uji ini. Time-stop 4 hari dari tahap pertama. Fee simulasi 0,5% per sisi
 tiap tahap dan exit masuk PnL.
 
 Ini **mode uji** untuk menilai skema DCA + SL dari tahap terakhir.
@@ -182,7 +184,7 @@ catatan tahap/exit di `data/trades.jsonl`. Notifikasi Telegram
 berprefix `[nixon-paper]` tiap rencana, tahap terisi, dan exit.
 Mini App menampilkan tahap terisi, rata-rata entry, trigger TP/SL
 berikutnya, riwayat, dan statistik. Parameter di `config.json`
-(`dca_enabled`, `dca_levels`, `sl_from_last_stage_pct`, `tp1_pct`,
+(`dca_enabled`, `dca_levels` (termasuk `sl_pct` per level), `tp1_pct`,
 `tp2_pct`, `trailing_pct`, `runner_tp_pct`, `time_stop_days`, `fee_pct_per_side`,
 `paper_max_positions`, `paper_capital_sol`). Paper saja — tidak ada
 wallet, tidak ada uang asli.

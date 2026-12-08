@@ -34,18 +34,20 @@
   "dca_levels": [
     {
       "mc": 20000,
-      "size": 0.03
+      "size": 0.03,
+      "sl_pct": 60
     },
     {
       "mc": 10000,
-      "size": 0.03
+      "size": 0.03,
+      "sl_pct": 50
     },
     {
       "mc": 6000,
-      "size": 0.04
+      "size": 0.04,
+      "sl_pct": 25
     }
   ],
-  "sl_from_last_stage_pct": 25,
   "tp2_pct": 100,
   "trailing_pct": 30
 }

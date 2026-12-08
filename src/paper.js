@@ -1,7 +1,8 @@
 // Paper trading play dip token migrasi — mode uji DCA. Logika murni, tanpa I/O.
 // Rencana DCA: tahap beli di level MC $20K/$10K/$6K (0,03/0,03/0,04 SOL).
 // TP1/runner/impas dari rata-rata entry tertimbang tahap terisi;
-// SL -25% dari MC tahap terakhir yang terisi (semua terisi: MC $4.500).
+// SL langsung aktif tiap buy, menyesuaikan persen tahap terakhir terisi:
+// tahap $20K -60%, $10K -50%, $6K -25% (isian persis level: SL $8.000/$5.000/$4.500).
 // Fee simulasi per sisi tiap tahap dan exit masuk PnL dan kas.
 
 export function entryCostSol(sizeSol, cfg) {
@@ -48,12 +49,20 @@ export function exitPnlSol(pos, fraction, price, cfg) {
     - filledSizeSol(pos) * fraction * (1 + cfg.fee_pct_per_side / 100);
 }
 
+// Persen SL tahap: dari stage tersimpan, atau config level yang sama
+// (posisi lama sebelum sl_pct per level), fallback sl_pct umum.
+export function stageSlPct(pos, stage, cfg) {
+  if (stage?.slPct != null) return stage.slPct;
+  const lvl = (cfg.dca_levels || []).find((l) => l.mc === stage?.levelMc);
+  return lvl?.sl_pct ?? cfg.sl_pct ?? null;
+}
+
 // Trigger berikutnya untuk tampilan: TP1, runner, SL, tahap DCA berikut.
 export function dcaTriggers(pos, cfg) {
   const avg = avgEntry(pos);
   const f = filledStages(pos);
   const last = f[f.length - 1];
-  const slPct = cfg.sl_from_last_stage_pct ?? cfg.sl_pct;
+  const slPct = last ? stageSlPct(pos, last, cfg) : null;
   const next = (pos.stages || []).find((s) => !s.filled);
   return {
     avgMcUsd: avg.mcUsd,
@@ -62,7 +71,8 @@ export function dcaTriggers(pos, cfg) {
     runnerMcUsd: avg.mcUsd ? avg.mcUsd * (1 + cfg.runner_tp_pct / 100) : null,
     peakMcUsd: pos.peakMcUsd || null,
     trailingMcUsd: pos.tp1Done && pos.peakMcUsd && cfg.trailing_pct ? pos.peakMcUsd * (1 - cfg.trailing_pct / 100) : null,
-    slMcUsd: last ? last.fillMcUsd * (1 - slPct / 100) : null,
+    slMcUsd: last && slPct != null ? last.fillMcUsd * (1 - slPct / 100) : null,
+    slPct,
     nextStage: next ? { levelMc: next.levelMc, sizeSol: next.sizeSol } : null,
     filledCount: f.length,
     stageCount: (pos.stages || []).length,
@@ -98,7 +108,7 @@ export function evaluateExit(pos, price, mcUsd, now, cfg) {
   const rem = pos.remainingFraction;
   if (ageDays >= cfg.time_stop_days) return [{ type: 'time_stop', fraction: rem }];
   if (cfg.dca_enabled) {
-    // SL dari tahap terakhir terisi; lantai MC lama tidak berlaku mode uji.
+    // SL persen tahap terakhir terisi; lantai MC lama tidak berlaku mode uji.
     const trig = dcaTriggers(pos, cfg);
     if (mcUsd != null && trig.slMcUsd != null && mcUsd <= trig.slMcUsd) {
       return [{ type: 'sl', fraction: rem }];
@@ -140,7 +150,7 @@ export function openPosition({ id, token, score, now, cfg }) {
     pairAddress: token.pairAddress || null,
     entryAt: null, entryPrice: null, entryMcUsd: null,
     plannedAt: now, plannedSizeSol: levels.reduce((s, l) => s + l.size, 0),
-    stages: levels.map((l) => ({ levelMc: l.mc, sizeSol: l.size, filled: false, fillPrice: null, fillMcUsd: null, fillAt: null })),
+    stages: levels.map((l) => ({ levelMc: l.mc, sizeSol: l.size, slPct: l.sl_pct ?? null, filled: false, fillPrice: null, fillMcUsd: null, fillAt: null })),
     score, sizeSol: 0, remainingFraction: 1,
     tp1Done: false, peakMcUsd: null, realizedPnlSol: 0,
     lastPrice: token.priceUsd, lastMcUsd: token.mcUsd, lastSeenAt: now,

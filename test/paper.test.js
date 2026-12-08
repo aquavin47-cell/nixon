@@ -4,8 +4,8 @@ import { evaluateExit, openPosition, applyExit, entryCostSol, paperStats, fillDu
 const cfg = {
   paper_size_sol: 0.1, tp1_pct: 40, runner_tp_pct: 200, sl_pct: 25, sl_mc_usd: 6000,
   time_stop_days: 4, fee_pct_per_side: 0.5,
-  dca_enabled: true, sl_from_last_stage_pct: 25, tp2_pct: 100, trailing_pct: 30,
-  dca_levels: [{ mc: 20000, size: 0.03 }, { mc: 10000, size: 0.03 }, { mc: 6000, size: 0.04 }],
+  dca_enabled: true, tp2_pct: 100, trailing_pct: 30,
+  dca_levels: [{ mc: 20000, size: 0.03, sl_pct: 60 }, { mc: 10000, size: 0.03, sl_pct: 50 }, { mc: 6000, size: 0.04, sl_pct: 25 }],
 };
 const now = Date.now();
 // harga sebanding MC: price = mc/10000
@@ -37,11 +37,20 @@ ok(trig.slMcUsd === 4500 && trig.nextStage === null && trig.filledCount === 3, '
 p = mk(6000); fills = fillDueStages(p, 0.6, 6000, now, cfg);
 ok(fills.length === 3 && Math.abs(avgEntry(p).mcUsd - 6000) < 1e-6, 'langsung semua tahap');
 
-// SL dari tahap terakhir sebelum lengkap: hanya tahap 1 @ $11K -> SL $8.250
+// penurunan bertahap 20K->10K->6K: semua tahap terisi tanpa SL kena
+p = mk(20000); fillDueStages(p, 2.0, 20000, now, cfg);
+ok(dcaTriggers(p, cfg).slMcUsd === 8000 && dcaTriggers(p, cfg).slPct === 60, 'SL tahap1 -60% = $8.000');
+ok(evaluateExit(p, 1.0, 10000, now, cfg).length === 0, 'turun ke 10K belum SL');
+fillDueStages(p, 1.0, 10000, now + 600e3, cfg);
+ok(dcaTriggers(p, cfg).slMcUsd === 5000 && dcaTriggers(p, cfg).slPct === 50, 'SL tahap2 -50% = $5.000');
+ok(evaluateExit(p, 0.6, 6000, now + 600e3, cfg).length === 0, 'turun ke 6K belum SL');
+fillDueStages(p, 0.6, 6000, now + 1200e3, cfg);
+ok(filledSizeSol(p) === 0.1 && dcaTriggers(p, cfg).slMcUsd === 4500 && dcaTriggers(p, cfg).slPct === 25, 'semua terisi, SL akhir -25% = $4.500');
+// isian MC aktual kandidat memakai persen tahapnya: tahap1 @ $11K -> SL -60% = $4.400
 p = mk(11000); fillDueStages(p, 1.1, 11000, now, cfg);
-ok(dcaTriggers(p, cfg).slMcUsd === 8250, 'SL ikut tahap terakhir terisi');
-let a = evaluateExit(p, 0.82, 8200, now, cfg);
-ok(a.length === 1 && a[0].type === 'sl' && a[0].fraction === 1, 'SL kena di bawah trigger');
+ok(dcaTriggers(p, cfg).slMcUsd === 4400, 'SL persen tahap dari MC aktual');
+let a = evaluateExit(p, 0.44, 4400, now, cfg);
+ok(a.length === 1 && a[0].type === 'sl' && a[0].fraction === 1, 'SL kena di trigger tahap1');
 // lantai MC $6K lama TIDAK jadi SL mode uji: semua terisi, MC $5.900 aman
 p = mk(6000); fillDueStages(p, 0.6, 6000, now, cfg);
 ok(evaluateExit(p, 0.59, 5900, now, cfg).length === 0, 'MC <6K bukan SL mode DCA');

@@ -144,7 +144,7 @@ function logTrade(rec) {
   fs.mkdirSync(path.dirname(TRADES_FILE), { recursive: true });
   fs.appendFileSync(TRADES_FILE, JSON.stringify(rec) + '\n');
 }
-const REASON_LABEL = { tp1: 'TP1 +40% dari rata-rata DCA (jual separuh)', runner_tp: 'runner TP +200% dari rata-rata DCA', tp2: 'TP2 +100% dari rata-rata DCA (tutup semua sisa)', trailing_stop: 'trailing stop -30% dari peak setelah TP1', breakeven: 'kembali ke rata-rata DCA setelah TP1 (impas)', sl: 'SL -25% dari tahap DCA terakhir', mc_floor: 'MC jebol < $6.000', time_stop: 'time-stop 4 hari' };
+const REASON_LABEL = { tp1: 'TP1 +40% dari rata-rata DCA (jual separuh)', runner_tp: 'runner TP +200% dari rata-rata DCA', tp2: 'TP2 +100% dari rata-rata DCA (tutup semua sisa)', trailing_stop: 'trailing stop -30% dari peak setelah TP1', breakeven: 'kembali ke rata-rata DCA setelah TP1 (impas)', sl: 'SL tahap DCA terakhir terisi', mc_floor: 'MC jebol < $6.000', time_stop: 'time-stop 4 hari' };
 const fmtMc = (v) => v == null ? '?' : '$' + Math.round(v).toLocaleString('en-US');
 async function notifyFills(pos, fills) {
   for (const f of fills) {
@@ -202,7 +202,7 @@ async function paperEntries(send) {
     paper.positions.push(pos);
     const fills = fillDueStages(pos, t.priceUsd, t.mcUsd, Date.now(), cfg);
     for (const f of fills) paper.cashSol -= f.costSol;
-    await notify(`[nixon-paper] RENCANA DCA ${pos.name} (${pos.symbol}) total ${pos.plannedSizeSol} SOL\nTahap: ${pos.stages.map((x) => `${fmtMc(x.levelMc)}=${x.sizeSol}`).join(' · ')} | MC kini ${fmtMc(t.mcUsd)} | skor ${pos.score}/10\nTP1 +${cfg.tp1_pct}% separuh dari rata-rata, runner +${cfg.runner_tp_pct}%, SL -${cfg.sl_from_last_stage_pct}% dari tahap terakhir, time-stop ${cfg.time_stop_days} hari\nCA: ${pos.mint}`);
+    await notify(`[nixon-paper] RENCANA DCA ${pos.name} (${pos.symbol}) total ${pos.plannedSizeSol} SOL\nTahap: ${pos.stages.map((x) => `${fmtMc(x.levelMc)}=${x.sizeSol}`).join(' · ')} | MC kini ${fmtMc(t.mcUsd)} | skor ${pos.score}/10\nTP1 +${cfg.tp1_pct}% separuh dari rata-rata, runner +${cfg.runner_tp_pct}%, SL per tahap ${pos.stages.map((x) => `${fmtMc(x.levelMc)}=-${x.slPct}%`).join(' · ')} dari MC isian tahap terakhir, time-stop ${cfg.time_stop_days} hari\nCA: ${pos.mint}`);
     await notifyFills(pos, fills);
   }
   savePaper();
