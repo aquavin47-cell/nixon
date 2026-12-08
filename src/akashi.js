@@ -110,15 +110,67 @@ export async function fetchCandles1m(pairAddress, cfg = {}) {
   return null;
 }
 
-// Rotasi token per siklus: ambil `limit` token mulai cursor, cursor maju
-// melingkar. Token tanpa pairAddress dilewati dari universe.
-export function pickRotation(tokens, cursor, limit) {
-  const universe = tokens.filter((t) => t.pairAddress && t.priceUsd);
-  if (!universe.length || limit <= 0) return { picked: [], nextCursor: 0, universe: 0 };
-  const start = ((cursor || 0) % universe.length + universe.length) % universe.length;
-  const picked = [];
-  for (let i = 0; i < Math.min(limit, universe.length); i++) picked.push(universe[(start + i) % universe.length]);
-  return { picked, nextCursor: (start + picked.length) % universe.length, universe: universe.length };
+// Prioritas proxy dekat zona: koreksi dalam pada perubahan harga 24j/6j
+// (DexScreener priceChange). Tier 0 = koreksi dalam (h24 <= -40% atau
+// h6 <= -25%), tier 1 = koreksi sedang (h24 <= -20% atau h6 <= -15%),
+// tier 2 = sisanya/tidak diketahui. Ini hanya urutan cek candle, bukan
+// syarat setup — setup tetap ditentukan candle 1m.
+export function akashiPriority(t) {
+  const h24 = t.priceChangeH24Pct, h6 = t.priceChangeH6Pct;
+  const depth = Math.max(0, -(h24 ?? 0), -(h6 ?? 0));
+  const tier = (h24 != null && h24 <= -40) || (h6 != null && h6 <= -25) ? 0
+    : (h24 != null && h24 <= -20) || (h6 != null && h6 <= -15) ? 1 : 2;
+  return { tier, depthPct: depth };
+}
+
+// Persempit universe sebelum cek candle: hanya token bervolume 24j hidup
+// (>= akashi_min_volume_h24_usd). Token tanpa data volume
+// (null/undefined/NaN) tetap boleh lewat dan ditandai volumeUnknown —
+// data hilang bukan bukti volume mati. Urutan: tier koreksi, kedalaman
+// koreksi, lalu volume tertinggi; volume tak diketahui di belakang
+// tier yang sama. Mint posisi terbuka dikeluarkan dari rotasi (posisi
+// dimonitor tiap siklus di luar rotasi).
+export function filterAkashiUniverse(tokens, cfg = {}, excludeMints = null) {
+  const minVol = cfg.akashi_min_volume_h24_usd ?? 2000;
+  const base = tokens.filter((t) => t.pairAddress && t.priceUsd && !(excludeMints && excludeMints.has(t.mint)));
+  const kept = [];
+  let unknownVolume = 0, deepCorrection = 0;
+  for (const t of base) {
+    const v = t.volumeH24Usd;
+    const prio = akashiPriority(t);
+    if (v == null || Number.isNaN(Number(v))) { unknownVolume++; kept.push({ ...t, volumeUnknown: true, akashiTier: prio.tier, akashiDepthPct: prio.depthPct }); }
+    else if (Number(v) >= minVol) kept.push({ ...t, akashiTier: prio.tier, akashiDepthPct: prio.depthPct });
+  }
+  for (const t of kept) if (t.akashiTier === 0) deepCorrection++;
+  kept.sort((a, b) =>
+    a.akashiTier - b.akashiTier ||
+    (a.volumeUnknown ? 1 : 0) - (b.volumeUnknown ? 1 : 0) ||
+    b.akashiDepthPct - a.akashiDepthPct ||
+    Number(b.volumeH24Usd || 0) - Number(a.volumeH24Usd || 0));
+  return { tokens: kept, universeTotal: base.length, universeFiltered: kept.length, unknownVolume, deepCorrection };
+}
+
+// Pemilihan per siklus: separuh slot untuk prioritas teratas (koreksi
+// terdalam + volume hidup) yang dicek TIAP siklus — setup adalah momen
+// sesaat, token paling dekat zona tidak boleh menunggu giliran rotasi —
+// separuh lagi rotasi melingkar atas sisanya agar seluruh universe
+// tersaring tetap terjangkau.
+export function pickRotation(tokens, cursor, limit, cfg = {}, excludeMints = null) {
+  const f = filterAkashiUniverse(tokens, cfg, excludeMints);
+  const universe = f.tokens;
+  const meta = { universeTotal: f.universeTotal, universeFiltered: f.universeFiltered, unknownVolume: f.unknownVolume, deepCorrection: f.deepCorrection };
+  if (!universe.length || limit <= 0) return { picked: [], nextCursor: 0, universe: 0, ...meta };
+  const prioritySlots = Math.min(universe.length, cfg.akashi_priority_slots ?? Math.ceil(limit / 2), limit);
+  const picked = universe.slice(0, prioritySlots);
+  const rest = universe.slice(prioritySlots);
+  let nextCursor = 0;
+  if (rest.length && picked.length < limit) {
+    const start = ((cursor || 0) % rest.length + rest.length) % rest.length;
+    const take = Math.min(limit - picked.length, rest.length);
+    for (let i = 0; i < take; i++) picked.push(rest[(start + i) % rest.length]);
+    nextCursor = (start + take) % rest.length;
+  }
+  return { picked, nextCursor, universe: universe.length, priorityChecked: prioritySlots, ...meta };
 }
 
 // --- Paper Akashi (terpisah penuh dari paper Kureen) ---

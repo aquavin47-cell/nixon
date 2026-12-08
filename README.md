@@ -210,9 +210,18 @@ lolos filter ebook. Setup (definisi operasional sama dengan backtest
 Akashi): kapitulasi -70..-85% dari ATH candle 1m, rebound >=1,5x
 trough membentuk ATH terbaru, retracement 40-55% di bawah ATH terbaru,
 volume 5m > $2.000, volume candle di atas rata-rata 20, StochRSI
-(14,14,3,3) K cross up D dengan K<20. Candle 1m GeckoTerminal dicek
-berotasi maks `akashi_max_candle_checks_per_cycle` token/siklus dengan
-jeda `akashi_candle_delay_ms` dan cache, anti-429.
+(14,14,3,3) K cross up D dengan K<20. Sebelum cek candle, universe
+dipersempit ke volume 24j >= `akashi_min_volume_h24_usd` ($2.000;
+token tanpa data volume tetap lewat, ditandai) dan diprioritaskan
+token koreksi dalam (perubahan harga 24j <= -40% atau 6j <= -25%,
+lalu koreksi sedang, lalu volume tertinggi) sebagai proxy dekat zona.
+Separuh slot cek dipakai prioritas teratas tiap siklus, separuh lagi
+rotasi atas sisanya. Candle 1m GeckoTerminal dicek maks
+`akashi_max_candle_checks_per_cycle` (24) token/siklus dengan jeda
+`akashi_candle_delay_ms` (2,5 dtk) dan cache 5 menit, anti-429.
+Posisi terbuka dimonitor tiap siklus di luar rotasi. Log tiap siklus
+menampilkan universe total -> tersaring -> dicek + estimasi waktu
+satu putaran.
 
 Paper Akashi: DCA mengecil 1/0,5/0,25 (total 0,1 SOL:
 0,057/0,029/0,014) di 0/-15%/-30% dari entry pertama, TP +35% dari

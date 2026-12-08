@@ -71,9 +71,10 @@
   "akashi_time_stop_min": 240,
   "akashi_fee_pct_per_side": 0.5,
   "akashi_min_vol5m_usd": 2000,
-  "akashi_max_candle_checks_per_cycle": 8,
+  "akashi_max_candle_checks_per_cycle": 24,
   "akashi_candle_delay_ms": 2500,
   "akashi_candle_limit": 1000,
   "akashi_candle_cache_min": 5,
-  "akashi_dedupe_hours": 4
+  "akashi_dedupe_hours": 4,
+  "akashi_min_volume_h24_usd": 2000
 }

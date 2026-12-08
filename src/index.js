@@ -109,7 +109,10 @@ async function enrich(meta) {
         priceUsd: p.priceUsd ? Number(p.priceUsd) : null,
         priceNative: p.priceNative ? Number(p.priceNative) : null,
         liquidityUsd: p.liquidity?.usd ?? null,
-        volumeH24Usd: p.volume?.h24 ?? 0,
+        volumeH24Usd: p.volume?.h24 ?? null, // null = tidak diketahui (bukan nol)
+        priceChangeH24Pct: p.priceChange?.h24 ?? null,
+        priceChangeH6Pct: p.priceChange?.h6 ?? null,
+        priceChangeH1Pct: p.priceChange?.h1 ?? null,
         txnsH24: { buys: p.txns?.h24?.buys ?? null, sells: p.txns?.h24?.sells ?? null },
         ageDays: p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 86400e3 : null,
         venue: p.dexId,
@@ -288,7 +291,8 @@ async function runAkashi(tokens) {
   saveAkashi();
 
   const astate = loadJson(AKASHI_STATE_FILE, { cursor: 0, seen: {} });
-  const { picked, nextCursor, universe } = pickRotation(tokens, astate.cursor, cfg.akashi_max_candle_checks_per_cycle ?? 8);
+  const openMints = new Set(akashiBook.positions.map((p) => p.mint)); // posisi terbuka dimonitor tiap siklus di atas, di luar rotasi
+  const { picked, nextCursor, universeTotal, universeFiltered, unknownVolume, deepCorrection } = pickRotation(tokens, astate.cursor, cfg.akashi_max_candle_checks_per_cycle ?? 24, cfg, openMints);
   let setups = 0;
   for (const t of picked) {
     if (akashiBook.positions.some((p) => p.mint === t.mint)) continue;
@@ -313,7 +317,8 @@ async function runAkashi(tokens) {
   }
   for (const mint of Object.keys(astate.seen)) if (now - astate.seen[mint] > 24 * 3600e3) delete astate.seen[mint];
   saveJson(AKASHI_STATE_FILE, { cursor: nextCursor, seen: astate.seen });
-  console.log(`[nixon-akashi] universe ${universe} token, ${picked.length} dicek candle 1m (rotasi), ${setups} setup, posisi terbuka ${akashiBook.positions.length}, kas ${akashiBook.cashSol.toFixed(4)} SOL`);
+  const roundMin = picked.length ? Math.ceil(universeFiltered / Math.max(1, cfg.akashi_max_candle_checks_per_cycle ?? 24)) * (cfg.interval_min ?? 10) : 0;
+  console.log(`[nixon-akashi] universe ${universeTotal} token -> tersaring volume 24j >= $${cfg.akashi_min_volume_h24_usd ?? 2000}: ${universeFiltered} token (${deepCorrection} koreksi dalam diprioritaskan${unknownVolume ? `, ${unknownVolume} tanpa data volume tetap dicek` : ''}) -> ${picked.length} dicek candle 1m siklus ini, estimasi 1 putaran ±${roundMin} mnt, ${setups} setup, posisi terbuka ${akashiBook.positions.length} (dicek tiap siklus di luar rotasi), kas ${akashiBook.cashSol.toFixed(4)} SOL`);
   refreshAkashiState();
   state.akashi.lastChecked = picked.length;
   state.akashi.lastSetups = setups;
