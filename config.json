@@ -49,5 +49,8 @@
     }
   ],
   "tp2_pct": 100,
-  "trailing_pct": 30
+  "trailing_pct": 30,
+  "gecko_pages_per_cycle": 2,
+  "gecko_max_page": 10,
+  "gecko_delay_ms": 4000
 }

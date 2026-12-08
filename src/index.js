@@ -14,6 +14,7 @@ import { makeRpc } from './rpc.js';
 import { startMiniApp } from './miniapp.js';
 import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats, fillDueStages, dcaTriggers, filledSizeSol } from './paper.js';
 import { startTelegramBot } from './telegram.js';
+import { discoverGecko, funnelLog } from './discovery.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -28,6 +29,7 @@ const REGISTRY_FILE = path.join(ROOT, 'data', 'registry.json');
 const POSITIONS_FILE = path.join(ROOT, 'data', 'positions.json');
 const TRADES_FILE = path.join(ROOT, 'data', 'trades.jsonl');
 const TG_OFFSET_FILE = path.join(ROOT, 'data', 'telegram-offset.json');
+const DISCOVERY_STATE_FILE = path.join(ROOT, 'data', 'discovery-state.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const state = { status: 'mulai', lastRunAt: null, lastChecked: 0, lastNew: 0, candidates: loadJson(CAND_FILE, []) };
@@ -60,6 +62,14 @@ async function discover() {
     } catch (e) { console.log(`[nixon] discovery gagal: ${e.message}`); }
     await sleep(300);
   }
+  // GeckoTerminal pools PumpSwap (rotasi halaman): menjangkau token MC kecil
+  // umur 1-4 hari yang tidak muncul di boosts/profiles.
+  const dstate = loadJson(DISCOVERY_STATE_FILE, {});
+  const gecko = await discoverGecko({ state: dstate, cfg, fetchJson: getJson });
+  saveJson(DISCOVERY_STATE_FILE, { nextGeckoPage: gecko.nextGeckoPage });
+  let geckoNew = 0;
+  for (const [mint, m] of gecko.mints) if (!meta.has(mint)) { meta.set(mint, m); geckoNew++; }
+  console.log(`[nixon] discovery: dexscreener+gecko halaman ${gecko.fetched.join(',')} -> ${meta.size} mint segar (${geckoNew} dari gecko)`);
   return meta;
 }
 
@@ -127,7 +137,7 @@ function mergeRegistry(meta) {
     reg[mint] = cur;
   }
   for (const mint of Object.keys(reg)) if (now - reg[mint].firstSeen > 6 * 86400e3) delete reg[mint];
-  const entries = Object.entries(reg).sort((a, b) => b[1].firstSeen - a[1].firstSeen).slice(0, 400);
+  const entries = Object.entries(reg).sort((a, b) => b[1].firstSeen - a[1].firstSeen).slice(0, 600);
   const pruned = Object.fromEntries(entries);
   saveJson(REGISTRY_FILE, pruned);
   return new Map(entries.map(([mint, v]) => [mint, { description: v.description || '', links: v.links || [] }]));
@@ -289,6 +299,7 @@ async function runOnce() {
     await sleep(1200); // jeda GeckoTerminal antar kandidat
   }
   candidates.sort((a, b) => b.score - a.score);
+  const cutoff = Date.now() - cfg.dedupe_hours * 3600e3;
   const fresh = candidates.filter((c) => (c.score >= cfg.min_score || c.rug30?.skip) && !(seen[c.token.mint] > cutoff));
   const send = fresh.slice(0, cfg.max_reports_per_cycle);
 
@@ -302,6 +313,8 @@ async function runOnce() {
     saveJson(CAND_FILE, merged);
   }
   console.log(`[nixon] ${tokens.length} token dicek, ${filtered.length} lolos filter ebook, ${candidates.length} dicek on-chain, ${send.length} kandidat baru dikirim (skor >=${cfg.min_score})`);
+  const funnel = funnelLog(tokens, cfg);
+  console.log(`[nixon] funnel gagal filter: venue ${funnel.counts.venue}, mc ${funnel.counts.mc}, umur ${funnel.counts.umur}, volume ${funnel.counts.volume}, sosial ${funnel.counts.sosial} (satu token bisa gagal >1 sebab)`);
   for (const c of send) {
     await notify(formatReport(c));
     seen[c.token.mint] = Date.now();

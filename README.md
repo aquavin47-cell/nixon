@@ -31,6 +31,12 @@ ebook *Panduan Degen Meme Solana* (Nixon), tanpa tambahan strategi lain.
    persisten `data/registry.json`: token yang terlihat disimpan dan dicek
    ulang tiap siklus sampai umurnya masuk band 1–4 hari — discovery
    DexScreener didominasi token baru/hype, tanpa registry kandidat langka.
+   Ditambah **GeckoTerminal pools PumpSwap** halaman 1-10 berotasi
+   2 halaman/siklus (jeda 4 dtk + cache 30 mnt; halaman >10 kena 401 di
+   tier gratis): halaman dalam memuat pool MC kecil umur 1-4 hari yang
+   tidak muncul di boosts/profiles. Prefilter registry saja (umur <=6 hari,
+   MC <=$200K); filter ebook tidak berubah. Log tiap siklus menampilkan
+   funnel gagal filter per sebab (venue/mc/umur/volume/sosial).
 2. **RugCheck API** (gratis, `api.rugcheck.xyz`): skor risiko, daftar risiko,
    LP locked %, saldo + riwayat token dev, top holder beserta owner
    (LP dikeluarkan dari Top10), insider networks, jumlah holder.
