@@ -15,6 +15,11 @@ import { startMiniApp } from './miniapp.js';
 import { evaluateExit, openPosition, applyExit, entryCostSol, equitySol, paperStats, fillDueStages, dcaTriggers, filledSizeSol } from './paper.js';
 import { startTelegramBot } from './telegram.js';
 import { discoverGecko, funnelLog } from './discovery.js';
+import {
+  detectSetup, fetchCandles1m, pickRotation, openAkashiPosition, fillAkashiStages,
+  evaluateAkashiExit, applyAkashiExit, akashiTriggers, akashiFilledSizeSol,
+  akashiEquitySol, akashiStats,
+} from './akashi.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -30,6 +35,10 @@ const POSITIONS_FILE = path.join(ROOT, 'data', 'positions.json');
 const TRADES_FILE = path.join(ROOT, 'data', 'trades.jsonl');
 const TG_OFFSET_FILE = path.join(ROOT, 'data', 'telegram-offset.json');
 const DISCOVERY_STATE_FILE = path.join(ROOT, 'data', 'discovery-state.json');
+// Akashi Zone: data terpisah penuh dari play Kureen.
+const AKASHI_POSITIONS_FILE = path.join(ROOT, 'data', 'akashi-positions.json');
+const AKASHI_TRADES_FILE = path.join(ROOT, 'data', 'akashi-trades.jsonl');
+const AKASHI_STATE_FILE = path.join(ROOT, 'data', 'akashi-state.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const state = { status: 'mulai', lastRunAt: null, lastChecked: 0, lastNew: 0, candidates: loadJson(CAND_FILE, []) };
@@ -219,6 +228,97 @@ async function paperEntries(send) {
 }
 
 
+// --- Akashi Zone (play terpisah): kas, posisi, riwayat, statistik sendiri ---
+const akashiBook = loadJson(AKASHI_POSITIONS_FILE, null) || { cashSol: cfg.akashi_capital_sol ?? 1, positions: [], nextId: 1 };
+function saveAkashi() { saveJson(AKASHI_POSITIONS_FILE, akashiBook); }
+function loadAkashiTrades() {
+  try { return fs.readFileSync(AKASHI_TRADES_FILE, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); }
+  catch { return []; }
+}
+function logAkashiTrade(rec) {
+  fs.mkdirSync(path.dirname(AKASHI_TRADES_FILE), { recursive: true });
+  fs.appendFileSync(AKASHI_TRADES_FILE, JSON.stringify(rec) + '\n');
+}
+const AKASHI_REASON_LABEL = { tp: 'TP +35% dari rata-rata DCA', cl_ath: 'CL -85% ATH (red line)', time_stop: 'time-stop 240 menit' };
+function refreshAkashiState() {
+  const trades = loadAkashiTrades();
+  state.akashi = {
+    enabled: !!cfg.akashi_enabled, cashSol: akashiBook.cashSol,
+    equitySol: akashiEquitySol(akashiBook, cfg),
+    positions: akashiBook.positions.map((p) => ({ ...p, triggers: akashiTriggers(p, cfg), filledSizeSol: akashiFilledSizeSol(p) })),
+    stats: akashiStats(trades),
+    history: trades.slice(-20).reverse(),
+    lastChecked: state.akashi?.lastChecked ?? 0,
+    lastSetups: state.akashi?.lastSetups ?? 0,
+  };
+}
+async function notifyAkashiFills(pos, fills) {
+  for (const f of fills) {
+    const trig = akashiTriggers(pos, cfg);
+    logAkashiTrade({ event: 'entry', play: 'akashi', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol, price: f.price, mcUsd: f.mcUsd, sizeSol: f.sizeSol, stage: f.stageIndex + 1, dropPct: f.dropPct, at: pos.lastSeenAt });
+    await notify(`[nixon-akashi] DCA tahap ${f.stageIndex + 1}/${pos.stages.length} terisi ${pos.name} (${pos.symbol}) ${f.sizeSol} SOL${f.dropPct ? ` di -${f.dropPct}% entry pertama` : ''}\nMC ${fmtMc(f.mcUsd)} | terisi ${akashiFilledSizeSol(pos).toFixed(3)}/${pos.plannedSizeSol.toFixed(3)} SOL | rata-rata entry ${fmtMc(trig.avgMcUsd)}\nTP +${cfg.akashi_tp_pct}% ${fmtMc(trig.tpMcUsd)} · CL -${cfg.akashi_cl_ath_pct}% ATH ${fmtMc(trig.clMcUsd)}${trig.nextStage ? ` · tahap berikut ${trig.nextStage.sizeSol} SOL di -${trig.nextStage.dropPct}%` : ' · semua tahap terisi'}\nCA: ${pos.mint}`);
+  }
+}
+// Monitor posisi Akashi + screening setup dari universe registry (semua
+// token, lolos/tidak lolos filter ebook), candle 1m berotasi terbatas.
+async function runAkashi(tokens) {
+  if (!cfg.akashi_enabled) return;
+  const now = Date.now();
+  const byMint = new Map(tokens.map((t) => [t.mint, t]));
+  const missing = akashiBook.positions.filter((p) => !byMint.has(p.mint)).map((p) => p.mint);
+  if (missing.length) {
+    const extra = await enrich(new Map(missing.map((m) => [m, { description: '', links: [] }])));
+    for (const t of extra) byMint.set(t.mint, t);
+  }
+  for (const pos of [...akashiBook.positions]) {
+    const t = byMint.get(pos.mint);
+    if (!t || !t.priceUsd) continue;
+    const fills = fillAkashiStages(pos, t.priceUsd, t.mcUsd, now, cfg)
+      .filter((f) => { if (akashiBook.cashSol >= f.costSol) { akashiBook.cashSol -= f.costSol; return true; } const st = pos.stages[f.stageIndex]; st.filled = false; st.fillPrice = st.fillMcUsd = st.fillAt = null; return false; });
+    if (fills.length) await notifyAkashiFills(pos, fills);
+    const action = evaluateAkashiExit(pos, t.priceUsd, now, cfg);
+    if (action) {
+      const rec = applyAkashiExit(pos, action, t.priceUsd, t.mcUsd, now, cfg);
+      akashiBook.cashSol += rec.proceedsSol;
+      logAkashiTrade(rec);
+      await notify(`[nixon-akashi] EXIT ${pos.name} (${pos.symbol}) — ${AKASHI_REASON_LABEL[rec.reason]}\nPnL ${rec.pnlSol >= 0 ? '+' : ''}${rec.pnlSol.toFixed(4)} SOL (${rec.pnlPct >= 0 ? '+' : ''}${rec.pnlPct.toFixed(1)}%)\nMC ${fmtMc(t.mcUsd)} | terisi ${rec.filledSizeSol.toFixed(3)} SOL\nCA: ${pos.mint}`);
+      akashiBook.positions = akashiBook.positions.filter((p) => p.id !== pos.id);
+    }
+  }
+  saveAkashi();
+
+  const astate = loadJson(AKASHI_STATE_FILE, { cursor: 0, seen: {} });
+  const { picked, nextCursor, universe } = pickRotation(tokens, astate.cursor, cfg.akashi_max_candle_checks_per_cycle ?? 8);
+  let setups = 0;
+  for (const t of picked) {
+    if (akashiBook.positions.some((p) => p.mint === t.mint)) continue;
+    const candles = await fetchCandles1m(t.pairAddress, cfg).catch(() => null);
+    await sleep(cfg.akashi_candle_delay_ms ?? 2500);
+    const setup = candles ? detectSetup(candles, cfg) : null;
+    if (!setup) continue;
+    setups++;
+    const dedupeCutoff = now - (cfg.akashi_dedupe_hours ?? 4) * 3600e3;
+    if (astate.seen[t.mint] > dedupeCutoff) continue;
+    astate.seen[t.mint] = now;
+    await notify(`[nixon-akashi] SETUP ${t.name} (${t.symbol}) — zona Akashi\nKapitulasi -${setup.capitulationPct.toFixed(0)}% ATH · rebound ATH terbaru · retracement -${setup.retracementPct.toFixed(0)}% · volume 5m $${Math.round(setup.vol5mUsd).toLocaleString('en-US')} · StochRSI K ${setup.stochK.toFixed(1)} cross up\nMC ${fmtMc(t.mcUsd)} | DCA mengecil ${(cfg.akashi_stage_sizes_sol || []).join('/')} SOL di 0/-15%/-30% · TP +${cfg.akashi_tp_pct}% rata-rata · CL -${cfg.akashi_cl_ath_pct}% ATH · time-stop ${cfg.akashi_time_stop_min} mnt\nCA: ${t.mint}`);
+    if (akashiBook.positions.length >= (cfg.akashi_max_positions ?? 3)) continue;
+    const pos = openAkashiPosition({ id: akashiBook.nextId++, token: t, setup, now, cfg });
+    const fills = fillAkashiStages(pos, t.priceUsd, t.mcUsd, now, cfg);
+    const cost = fills.reduce((s, f) => s + f.costSol, 0);
+    if (akashiBook.cashSol < cost) continue;
+    akashiBook.cashSol -= cost;
+    akashiBook.positions.push(pos);
+    await notifyAkashiFills(pos, fills);
+    saveAkashi();
+  }
+  for (const mint of Object.keys(astate.seen)) if (now - astate.seen[mint] > 24 * 3600e3) delete astate.seen[mint];
+  saveJson(AKASHI_STATE_FILE, { cursor: nextCursor, seen: astate.seen });
+  console.log(`[nixon-akashi] universe ${universe} token, ${picked.length} dicek candle 1m (rotasi), ${setups} setup, posisi terbuka ${akashiBook.positions.length}, kas ${akashiBook.cashSol.toFixed(4)} SOL`);
+  refreshAkashiState();
+  state.akashi.lastChecked = picked.length;
+  state.akashi.lastSetups = setups;
+}
+
 // Pipeline analisis satu token — sama untuk screening berkala dan cek CA
 // interaktif: RugCheck, RPC mint/freeze + Top10, cluster sumber dana,
 // proxy narasi, candle tangga, cek rug 30 detik, checklist, skor.
@@ -322,6 +422,7 @@ async function runOnce() {
   if (send.length) saveJson(SEEN_FILE, seen);
   await paperEntries(send);
   refreshPaperState();
+  await runAkashi(tokens).catch((e) => console.log(`[nixon-akashi] error: ${e.message}`));
   return { checked: tokens.length, filtered: filtered.length, candidates, sent: send.length };
 }
 
@@ -363,6 +464,8 @@ if (ONCE) {
 console.log(`[nixon] mulai: dip migrasi MC $${cfg.mc_min_usd}-${cfg.mc_max_usd}, umur ${cfg.age_min_days}-${cfg.age_max_days} hari, skor >=${cfg.min_score}, tiap ${cfg.interval_min} mnt, dedupe ${cfg.dedupe_hours}j`);
 if (cfg.paper_enabled) console.log(`[nixon-paper] aktif mode DCA: tahap ${cfg.dca_levels.map((l) => '$' + l.mc + '=' + l.size).join('/')}, maks ${cfg.paper_max_positions} rencana, kas ${paper.cashSol.toFixed(4)} SOL, rencana aktif ${paper.positions.length}`);
 refreshPaperState();
+if (cfg.akashi_enabled) console.log(`[nixon-akashi] aktif (play terpisah): DCA mengecil ${(cfg.akashi_stage_sizes_sol || []).join('/')} SOL, maks ${cfg.akashi_max_positions} posisi, kas ${akashiBook.cashSol.toFixed(4)} SOL, posisi terbuka ${akashiBook.positions.length}`);
+refreshAkashiState();
 startMiniApp({ port: cfg.miniapp_port, getState: () => state });
 startTelegramBot({
   token: process.env.TELEGRAM_BOT_TOKEN, chatId: process.env.TELEGRAM_CHAT_ID,

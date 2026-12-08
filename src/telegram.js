@@ -97,6 +97,14 @@ export function statusText(s) {
       (s.paper.stats?.winRatePct != null ? ` · win rate ${s.paper.stats.winRatePct.toFixed(0)}%` : '') +
       (s.paper.stats?.expectancyPct != null ? ` · expectancy ${s.paper.stats.expectancyPct >= 0 ? '+' : ''}${s.paper.stats.expectancyPct.toFixed(2)}%/trade` : ''));
   }
+  if (s.akashi?.enabled) {
+    lines.push('', '⚔️ <b>Akashi Zone (play terpisah)</b>',
+      `Ekuitas: <b>${s.akashi.equitySol != null ? s.akashi.equitySol.toFixed(4) : '?'} SOL</b> · kas ${s.akashi.cashSol != null ? s.akashi.cashSol.toFixed(4) : '?'} SOL`,
+      `Posisi terbuka: <b>${s.akashi.positions?.length ?? 0}</b> · tutup ${s.akashi.stats?.closed ?? 0}` +
+      (s.akashi.stats?.winRatePct != null ? ` · win rate ${s.akashi.stats.winRatePct.toFixed(0)}%` : '') +
+      (s.akashi.stats?.expectancyPct != null ? ` · expectancy ${s.akashi.stats.expectancyPct >= 0 ? '+' : ''}${s.akashi.stats.expectancyPct.toFixed(2)}%/trade` : ''),
+      `Setup siklus terakhir: <b>${s.akashi.lastSetups ?? 0}</b> dari ${s.akashi.lastChecked ?? 0} token dicek candle`);
+  }
   return lines.join('\n');
 }
 

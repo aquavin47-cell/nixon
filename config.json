@@ -52,5 +52,28 @@
   "trailing_pct": 30,
   "gecko_pages_per_cycle": 2,
   "gecko_max_page": 10,
-  "gecko_delay_ms": 4000
+  "gecko_delay_ms": 4000,
+  "akashi_enabled": true,
+  "akashi_capital_sol": 1,
+  "akashi_max_positions": 3,
+  "akashi_stage_sizes_sol": [
+    0.057,
+    0.029,
+    0.014
+  ],
+  "akashi_stage_drops_pct": [
+    0,
+    15,
+    30
+  ],
+  "akashi_tp_pct": 35,
+  "akashi_cl_ath_pct": 85,
+  "akashi_time_stop_min": 240,
+  "akashi_fee_pct_per_side": 0.5,
+  "akashi_min_vol5m_usd": 2000,
+  "akashi_max_candle_checks_per_cycle": 8,
+  "akashi_candle_delay_ms": 2500,
+  "akashi_candle_limit": 1000,
+  "akashi_candle_cache_min": 5,
+  "akashi_dedupe_hours": 4
 }

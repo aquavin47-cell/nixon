@@ -194,3 +194,30 @@ berikutnya, riwayat, dan statistik. Parameter di `config.json`
 `tp2_pct`, `trailing_pct`, `runner_tp_pct`, `time_stop_days`, `fee_pct_per_side`,
 `paper_max_positions`, `paper_capital_sol`). Paper saja — tidak ada
 wallet, tidak ada uang asli.
+
+## Akashi Zone (play terpisah)
+
+Play kedua yang **dipisahkan penuh** dari play Kureen di atas: satu
+proses, satu Telegram, satu Mini App, tapi modul (`src/akashi.js`),
+data (`data/akashi-positions.json`, `data/akashi-trades.jsonl`,
+`data/akashi-state.json`), kas paper (1 SOL sendiri), dan statistik
+sendiri. Notifikasi berlabel `[nixon-akashi]`, terpisah dari
+`[nixon-screen]`/`[nixon-paper]`. Mini App punya seksi Akashi sendiri;
+menu status Telegram menampilkan ringkasan Akashi terpisah.
+
+Universe screening: semua token registry nixon, lolos maupun tidak
+lolos filter ebook. Setup (definisi operasional sama dengan backtest
+Akashi): kapitulasi -70..-85% dari ATH candle 1m, rebound >=1,5x
+trough membentuk ATH terbaru, retracement 40-55% di bawah ATH terbaru,
+volume 5m > $2.000, volume candle di atas rata-rata 20, StochRSI
+(14,14,3,3) K cross up D dengan K<20. Candle 1m GeckoTerminal dicek
+berotasi maks `akashi_max_candle_checks_per_cycle` token/siklus dengan
+jeda `akashi_candle_delay_ms` dan cache, anti-429.
+
+Paper Akashi: DCA mengecil 1/0,5/0,25 (total 0,1 SOL:
+0,057/0,029/0,014) di 0/-15%/-30% dari entry pertama, TP +35% dari
+rata-rata entry, CL -85% ATH (red line), time-stop 240 menit, fee
+0,5%/sisi, maks 3 posisi. Parameter di `config.json` berprefix
+`akashi_` (`akashi_enabled` untuk mematikan play ini tanpa menyentuh
+play Kureen). Backtest awal (7 trade) hasilnya sekitar impas — play ini
+paper-forward untuk mengumpulkan sampel, bukan bukti edge.

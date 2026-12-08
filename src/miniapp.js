@@ -156,6 +156,43 @@ export function startMiniApp({ port, getState }) {
       <h2 class="sec">Riwayat paper</h2>
       ${histRows ? `<section class="card" style="padding:4px 14px"><table>${histRows}</table></section>` : empty('◌', 'Belum ada trade paper.')}` : '';
 
+    // --- Seksi Akashi Zone: play terpisah, statistik sendiri ---
+    const ak = state.akashi || {};
+    const akStats = ak.stats || {};
+    const akPositions = ak.positions || [];
+    const akPosCards = akPositions.map((p) => {
+      const trig = p.triggers || {};
+      const avgMc = trig.avgMcUsd;
+      const pnlPct = p.lastMcUsd && avgMc ? (p.lastMcUsd / avgMc - 1) * 100 : null;
+      const stageChips = (p.stages || []).map((st, i) =>
+        `<span>${st.filled ? '✓' : '○'} Tahap ${i + 1}<b>${st.sizeSol} SOL${st.dropPct ? ` @ -${st.dropPct}%` : ''}${st.filled ? ` · ${fmtUsd(st.fillMcUsd)}` : ''}</b></span>`).join('');
+      return `<section class="card">
+        <div class="row"><div><div class="name">${esc(p.name)} <span class="sym">${esc(p.symbol)}</span> <span class="tag">AKASHI DCA ${trig.filledCount ?? 0}/${trig.stageCount ?? 0}</span></div>
+        <div class="sub">Retracement -${p.setup?.retracementPct != null ? num(p.setup.retracementPct, 0) : '?'}% · kapitulasi -${p.setup?.capitulationPct != null ? num(p.setup.capitulationPct, 0) : '?'}% ATH · entry ${esc(wibTime(new Date(p.entryAt)))}</div></div>
+        <div class="pnl"><div class="big ${cls(pnlPct)}">${pnlPct == null ? '—' : signed(pnlPct, 1, '%')}</div><div class="small">vs rata-rata DCA</div></div></div>
+        ${stageChips ? `<div class="levels">${stageChips}</div>` : ''}
+        <div class="meta"><span>Rata-rata entry <b>${fmtUsd(avgMc)}</b></span><span>MC kini <b>${fmtUsd(p.lastMcUsd)}</b></span><span>Terisi <b>${num(p.filledSizeSol, 3)}/${num(p.plannedSizeSol, 3)} SOL</b></span></div>
+        <div class="meta"><span>TP +35% <b>${fmtUsd(trig.tpMcUsd)}</b></span><span>CL -85% ATH <b>${fmtUsd(trig.clMcUsd)}</b></span>${trig.nextStage ? `<span>Tahap berikut <b>${trig.nextStage.sizeSol} SOL @ -${trig.nextStage.dropPct}%</b></span>` : '<span>Semua tahap terisi</span>'}</div>
+        <p class="ca">${esc(p.mint)}</p>
+      </section>`;
+    }).join('');
+    const akHistRows = (ak.history || []).filter((t) => t && (t.event === 'entry' || t.event === 'exit') && t.name).map((t) => t.event === 'entry'
+      ? `<tr><td><span class="ev entry">ENTRY</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">tahap ${t.stage} · ${t.sizeSol} SOL · MC ${fmtUsd(t.mcUsd)}</span></td><td class="time">${esc(wibTime(new Date(t.at)))}</td></tr>`
+      : `<tr><td><span class="ev exit">EXIT</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">${esc(t.reason)}</span></td><td style="text-align:right"><span class="${cls(t.pnlSol ?? 0)}"><b>${signed(t.pnlSol ?? 0, 4)} SOL</b></span><br><span class="sub ${cls(t.pnlPct ?? 0)}">${signed(t.pnlPct ?? 0, 1, '%')}</span><br><span class="time">${esc(wibTime(new Date(t.at)))}</span></td></tr>`).join('');
+    const akashiHtml = ak.enabled ? `
+      <h2 class="sec">Akashi Zone <span class="n">play terpisah · paper sendiri</span></h2>
+      <div class="grid">
+        ${stat('Ekuitas Akashi', ak.equitySol != null ? `${num(ak.equitySol, 4)} SOL` : '—', ak.cashSol != null ? `kas ${num(ak.cashSol, 4)} SOL` : '')}
+        ${stat('PnL Akashi', akStats.totalPnlSol != null ? `${signed(akStats.totalPnlSol, 4)} SOL` : '—', `${akStats.closed ?? 0} posisi tutup`, cls(akStats.totalPnlSol))}
+        ${stat('Win rate Akashi', akStats.winRatePct != null ? `${num(akStats.winRatePct, 0)}%` : '—')}
+        ${stat('Expectancy Akashi', akStats.expectancyPct != null ? `${signed(akStats.expectancyPct, 2)}%` : '—', 'per trade', cls(akStats.expectancyPct))}
+        ${stat('Posisi Akashi', akPositions.length)}
+        ${stat('Setup siklus ini', ak.lastSetups ?? 0, `${ak.lastChecked ?? 0} token dicek candle`)}
+      </div>
+      ${akPosCards || empty('◌', 'Tidak ada posisi Akashi terbuka.<br>Setup zona dari universe registry dibuka otomatis sebagai paper terpisah.')}
+      <h2 class="sec">Riwayat Akashi</h2>
+      ${akHistRows ? `<section class="card" style="padding:4px 14px"><table>${akHistRows}</table></section>` : empty('◌', 'Belum ada trade Akashi.')}` : '';
+
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -165,6 +202,7 @@ export function startMiniApp({ port, getState }) {
 <span class="live"><span class="dot"></span>${esc(state.status || 'live')}</span></header>
 ${grid}
 ${paperHtml}
+${akashiHtml}
 <h2 class="sec">Kandidat screening <span class="n">${candidates.length} token</span></h2>
 ${cards || empty('◎', 'Belum ada kandidat.<br>Token terpantau dicek ulang tiap siklus sampai masuk band umur 1–4 hari.')}
 <p class="note">Skor dari item otomatis saja; item bertanda ! wajib cek manual sebelum entry.<br>Bukan sinyal beli. Paper trading saja, tanpa uang asli.</p>
