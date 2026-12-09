@@ -76,6 +76,24 @@ export function analyzeEpisode(candles, cfg = {}) {
   };
 }
 
+// Pilih token yang dicek candle siklus ini dari watchlist (maks limit).
+// Prioritas: fase 'waiting' (ATH beku, sinyal bisa muncul candle ini)
+// selalu duluan; sisanya rotasi menurut waktu cek candle terakhir
+// (belum pernah dicek = paling dulu), tie-break umur termuda + volume.
+// Tanpa ini hanya token termuda yang pernah dicek dan sinyal token
+// lebih tua terlewat selamanya (sinyal lampau tidak dikejar).
+// tokenState: mint -> { phase, lastCandleCheckAt, ... } persisten.
+export function selectCandleChecks(tokens, tokenState = {}, limit = 24) {
+  const lastCheck = (t) => tokenState[t.mint]?.lastCandleCheckAt || 0;
+  const isWaiting = (t) => tokenState[t.mint]?.phase === 'waiting';
+  return [...tokens].sort((a, b) =>
+    (isWaiting(b) - isWaiting(a)) ||
+    (lastCheck(a) - lastCheck(b)) ||
+    ((a.ageDays ?? 9) - (b.ageDays ?? 9)) ||
+    ((b.volumeH24Usd || 0) - (a.volumeH24Usd || 0)),
+  ).slice(0, Math.max(0, limit));
+}
+
 // Buang candle berjalan (belum tutup) dari ujung: candle ts + 300 > now.
 export function closedCandles(candles, nowMs = Date.now()) {
   const nowSec = nowMs / 1000;

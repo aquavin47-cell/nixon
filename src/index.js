@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverGecko, worthWatching } from './discovery.js';
 import {
-  analyzeEpisode, closedCandles, fetchCandles5m, openPullbackPosition,
+  analyzeEpisode, closedCandles, fetchCandles5m, openPullbackPosition, selectCandleChecks,
   entryCostSol, pullbackTriggers, evaluatePullbackExit, applyPullbackExit,
   pullbackEquitySol, pullbackStats,
 } from './pullback.js';
@@ -33,9 +33,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const loadJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
 const saveJson = (f, d) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(d, null, 1)); };
 
-const state = { status: 'mulai', lastRunAt: null, watched: 0, lastChecked: 0, lastSignals: 0, paper: null };
+const state = { status: 'mulai', lastRunAt: null, watched: 0, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, paper: null };
 const book = loadJson(POSITIONS_FILE, null) || { cashSol: cfg.pullback_capital_sol ?? 1, positions: [], nextId: 1 };
-const pstate = loadJson(STATE_FILE, { nextGeckoPage: 1, episodes: {} }); // mint -> {episodeKey, traded/skipped}
+const pstate = loadJson(STATE_FILE, { nextGeckoPage: 1, episodes: {}, coverage: {} });
+pstate.episodes ||= {};
+// coverage: mint -> { phase, depthPct, lastCandleCheckAt } fase terakhir
+// tiap token, untuk prioritas 'waiting' + rotasi cek candle.
+pstate.coverage ||= {};
 const saveBook = () => saveJson(POSITIONS_FILE, book);
 const saveState = () => saveJson(STATE_FILE, pstate);
 function loadTrades() {
@@ -197,18 +201,31 @@ async function runOnce() {
   for (const w of watched) if (!byMint.has(w.mint)) byMint.set(w.mint, w);
   await monitorPositions(byMint);
 
-  // Cek candle 5m: prioritaskan umur termuda + volume; batasi per siklus.
+  // Cek candle 5m (batasi per siklus): token fase 'waiting' selalu
+  // duluan, sisanya rotasi waktu cek terakhir — bukan hanya termuda,
+  // sinyal khas muncul umur ~0,5-1 jam dan terlewat = hilang selamanya.
   const openMints = new Set(book.positions.map((p) => p.mint));
-  const candidates = watched
-    .filter((t) => t.pairAddress && !openMints.has(t.mint))
-    .sort((a, b) => (a.ageDays ?? 9) - (b.ageDays ?? 9) || (b.volumeH24Usd || 0) - (a.volumeH24Usd || 0))
-    .slice(0, cfg.pullback_max_candle_checks_per_cycle ?? 24);
+  const eligible = watched.filter((t) => t.pairAddress && !openMints.has(t.mint));
+  const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 24);
+  const waitingTotal = eligible.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting').length;
+  const waitingChecked = candidates.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting').length;
   let signals = 0;
   for (const t of candidates) {
     const candles = closedCandles(await fetchCandles5m(t.pairAddress, cfg).catch(() => null));
     await sleep(cfg.pullback_candle_delay_ms ?? 2500);
-    if (!candles?.length) continue;
+    const prevCov = pstate.coverage[t.mint] || {};
+    if (!candles?.length) {
+      // Gagal/kosong tetap dihitung dicek agar rotasi jalan; fase lama dipertahankan.
+      pstate.coverage[t.mint] = { ...prevCov, lastCandleCheckAt: Date.now(), lastCandleErrorAt: Date.now() };
+      continue;
+    }
     const ep = analyzeEpisode(candles, cfg);
+    pstate.coverage[t.mint] = {
+      phase: ep.phase, depthPct: ep.depthPct ?? null,
+      ratio: ep.ratio ?? null, ratioInfinite: !!ep.ratioInfinite,
+      episodeKey: ep.episodeKey ?? prevCov.episodeKey ?? null,
+      lastCandleCheckAt: Date.now(), lastCandleOkAt: Date.now(),
+    };
     if (ep.phase !== 'signal') continue;
     // Sinyal harus segar: close candle sinyal < pullback_signal_max_age_min.
     const signalAgeMin = (Date.now() / 1000 - (ep.signalTs + 300)) / 60;
@@ -237,14 +254,23 @@ async function runOnce() {
     const trig = pullbackTriggers(opened, cfg);
     await notify(`[nixon-pullback] ENTRY paper ${opened.name} (${opened.symbol}) ${opened.sizeSol} SOL\nMC ${fmtUsd(opened.entryMcUsd)} · ATH MC ±${fmtUsd(opened.athMcUsd)} · TP ${fmtUsd(trig.tpMcUsd)} · SL ${fmtUsd(trig.slMcUsd)} · kas sisa ${book.cashSol.toFixed(4)} SOL\nCA: ${opened.mint}`);
   }
-  // Bersihkan episode lama.
+  // Bersihkan episode + cakupan lama (token tak lagi dipantau & cek >48 jam).
+  const watchedMints = new Set(watched.map((t) => t.mint));
   for (const mint of Object.keys(pstate.episodes)) if (Date.now() - pstate.episodes[mint].at > 7 * 86400e3) delete pstate.episodes[mint];
+  for (const mint of Object.keys(pstate.coverage)) {
+    if (!watchedMints.has(mint) && Date.now() - (pstate.coverage[mint].lastCandleCheckAt || 0) > 48 * 3600e3) delete pstate.coverage[mint];
+  }
   saveState();
+  const checkedAges = candidates.map((t) => t.ageDays).filter((a) => a != null).map((a) => a * 24);
+  const ageRange = checkedAges.length
+    ? `${Math.min(...checkedAges).toFixed(1)}-${Math.max(...checkedAges).toFixed(1)} jam` : '?';
   state.status = 'online'; state.lastRunAt = Date.now();
   state.watched = watched.length; state.lastChecked = candidates.length; state.lastSignals = signals;
+  state.lastWaiting = waitingTotal;
+  state.lastCheckedAgeHours = checkedAges.length ? [Math.min(...checkedAges), Math.max(...checkedAges)] : null;
   refreshPaper();
-  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar, ${candidates.length} dicek candle 5m, ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
-  return { watched: watched.length, checked: candidates.length, signals };
+  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar, ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
+  return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked };
 }
 
 async function checkCA(ca) {

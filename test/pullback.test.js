@@ -1,7 +1,7 @@
 import assert from 'node:assert';
-import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd } from '../src/pullback.js';
+import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks } from '../src/pullback.js';
 import { parseGeckoPools, worthWatching } from '../src/discovery.js';
-import { routeUpdate, extractCA, formatCaReport } from '../src/telegram.js';
+import { routeUpdate, extractCA, formatCaReport, pollingBackoffMs, describeError } from '../src/telegram.js';
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 const cfg = {};
 const base = 1700000000;
@@ -56,4 +56,26 @@ ok(extractCA('/cek ' + 'A'.repeat(40)) === 'A'.repeat(40), 'extract CA');
 ok(routeUpdate({ message: { chat: { id: 1 }, text: '/status' } }, 1).type === 'status', 'route status');
 ok(routeUpdate({ message: { chat: { id: 2 }, text: '/status' } }, 1).type === 'ignore', 'chat asing ignore');
 ok(formatCaReport({ token: { name: 'T', symbol: 'T', mint: 'M', mcUsd: 50000, ageDays: 0.5, venue: 'pumpswap', volumeH24Usd: 1000 }, episode: ep }).includes('SINYAL'), 'laporan CA sinyal');
+// cakupan: waiting selalu duluan walau lebih tua & baru dicek; sisanya
+// rotasi cek terlama (belum pernah dicek duluan), bukan hanya termuda
+const toks = [
+  { mint: 'young', ageDays: 0.01, volumeH24Usd: 99999 },
+  { mint: 'oldWaiting', ageDays: 1.5, volumeH24Usd: 10 },
+  { mint: 'neverChecked', ageDays: 1.0, volumeH24Usd: 10 },
+  { mint: 'recentlyChecked', ageDays: 0.02, volumeH24Usd: 99999 },
+];
+const cov = {
+  young: { phase: 'tracking', lastCandleCheckAt: 1000 },
+  oldWaiting: { phase: 'waiting', lastCandleCheckAt: 999999 },
+  recentlyChecked: { phase: 'tracking', lastCandleCheckAt: 999999 },
+};
+const sel = selectCandleChecks(toks, cov, 3).map((t) => t.mint);
+ok(sel[0] === 'oldWaiting' && sel[1] === 'neverChecked' && sel[2] === 'young', 'waiting prioritas + rotasi cek terlama');
+ok(selectCandleChecks(toks, cov, 24).length === 4 && selectCandleChecks(toks, {}, 2)[0].mint === 'young', 'limit + tanpa state tie-break termuda');
+// polling telegram: backoff eksponensial, 409, retry_after, sebab jaringan
+ok(pollingBackoffMs(1, new Error('x')) === 5000 && pollingBackoffMs(3, new Error('x')) === 20000 && pollingBackoffMs(9, new Error('x')) === 60000, 'backoff eksponensial cap 60');
+ok(pollingBackoffMs(1, { status: 409, message: '409' }) === 30000, 'backoff 409');
+ok(pollingBackoffMs(1, { retryAfterSec: 17, message: '429' }) === 17000, 'backoff retry_after');
+const netErr = new Error('fetch failed'); netErr.cause = { code: 'ECONNRESET' };
+ok(describeError(netErr) === 'fetch failed (ECONNRESET)', 'sebab fetch failed tampil');
 console.log(`pullback ${n} check PASS`);

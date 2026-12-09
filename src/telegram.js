@@ -18,6 +18,19 @@ export function extractCA(text) {
   return t.split(/\s+/).find((w) => CA_RE.test(w)) || null;
 }
 export function isAuthorized(chatId, allowed) { return allowed != null && String(chatId) === String(allowed); }
+// Sebab jaringan di balik "fetch failed" generik undici (ECONNRESET dll).
+export function describeError(e) {
+  const cause = e?.cause;
+  const detail = cause?.code || cause?.message;
+  return detail && !String(e.message).includes(detail) ? `${e.message} (${detail})` : e.message;
+}
+// Backoff polling: 409 (instance lain) 30 dtk, 429 ikut retry_after,
+// sisanya eksponensial 5->10->20->40->60 dtk menurut kegagalan beruntun.
+export function pollingBackoffMs(failures, e) {
+  if (e?.status === 409 || /409/.test(e?.message || '')) return 30000;
+  if (e?.retryAfterSec) return Math.min(120, e.retryAfterSec) * 1000;
+  return Math.min(60000, 5000 * 2 ** Math.max(0, failures - 1));
+}
 export function routeUpdate(update, allowed) {
   const cb = update?.callback_query;
   if (cb) {
@@ -60,7 +73,7 @@ export function statusText(s) {
   return ['📊 <b>Status nixon-pullback</b>', '',
     `Status: <b>${escHtml(s.status || 'online')}</b>`,
     `Siklus terakhir: ${s.lastRunAt ? escHtml(wibTime(new Date(s.lastRunAt))) : 'belum jalan'}`,
-    `Token dipantau: <b>${s.watched ?? 0}</b> · dicek candle siklus ini: <b>${s.lastChecked ?? 0}</b> · sinyal: <b>${s.lastSignals ?? 0}</b>`,
+    `Token dipantau: <b>${s.watched ?? 0}</b> · dicek candle siklus ini: <b>${s.lastChecked ?? 0}</b> · waiting: <b>${s.lastWaiting ?? 0}</b> · sinyal: <b>${s.lastSignals ?? 0}</b>`,
     '', '📈 <b>Paper pullback</b>',
     `Ekuitas: <b>${p.equitySol != null ? p.equitySol.toFixed(4) : '?'} SOL</b> · kas ${p.cashSol != null ? p.cashSol.toFixed(4) : '?'} SOL`,
     `Posisi terbuka: <b>${p.positions?.length ?? 0}</b> · tutup ${p.stats?.closed ?? 0}` +
@@ -108,9 +121,17 @@ export function startTelegramBot({ token, chatId, offsetFile, handlers, log = co
   try { offset = JSON.parse(fs.readFileSync(offsetFile, 'utf8')).offset || 0; } catch {}
   const saveOffset = () => { try { fs.mkdirSync(path.dirname(offsetFile), { recursive: true }); fs.writeFileSync(offsetFile, JSON.stringify({ offset })); } catch {} };
   async function api(method, body) {
-    const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(40000) });
+    let r;
+    try {
+      r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(40000) });
+    } catch (e) { e.message = `telegram ${method}: ${describeError(e)}`; throw e; }
     const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) throw new Error(`telegram ${method} ${r.status}${d.description ? ': ' + d.description : ''}`);
+    if (!r.ok || d.ok === false) {
+      const err = new Error(`telegram ${method} ${r.status}${d.description ? ': ' + d.description : ''}`);
+      err.status = r.status;
+      err.retryAfterSec = d.parameters?.retry_after || null;
+      throw err;
+    }
     return d.result;
   }
   const send = (text, keyboard = BACK) => api('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: keyboard })
@@ -140,13 +161,17 @@ export function startTelegramBot({ token, chatId, offsetFile, handlers, log = co
   let stopped = false;
   (async () => {
     log('[nixon-pullback] telegram menu aktif');
+    let failures = 0;
     while (!stopped) {
       try {
         const updates = await api('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'callback_query'] });
-        for (const u of updates || []) { offset = u.update_id + 1; saveOffset(); await handle(u).catch((e) => log(`[nixon-pullback] handle gagal: ${e.message}`)); }
+        if (failures) log(`[nixon-pullback] polling pulih sesudah ${failures} kegagalan`);
+        failures = 0;
+        for (const u of updates || []) { offset = u.update_id + 1; saveOffset(); await handle(u).catch((e) => log(`[nixon-pullback] handle gagal: ${describeError(e)}`)); }
       } catch (e) {
-        const wait = /409/.test(e.message) ? 30000 : 5000;
-        log(`[nixon-pullback] polling gagal: ${e.message} (coba lagi ${wait / 1000} dtk)`);
+        failures++;
+        const wait = pollingBackoffMs(failures, e);
+        log(`[nixon-pullback] polling gagal #${failures}: ${describeError(e)} (coba lagi ${wait / 1000} dtk)`);
         await sleep(wait);
       }
     }

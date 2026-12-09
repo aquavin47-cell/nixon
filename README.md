@@ -31,8 +31,12 @@ caveat survivorship, bukan ekspektasi live):
    tidak dikejar; 1 trade per token per episode.
 5. Paper: kas 1 SOL, size 0,1 SOL, maks 3 posisi, TP +40%, SL −25%,
    time-stop 12 jam, fee simulasi 0,5%/sisi. Candle dicek maks
-   24 token/siklus (umur termuda + volume), jeda 2,5 detik, cache per
-   batas 5 menit. `athMcUsd` aproksimasi
+   24 token/siklus dari watchlist 120: fase terakhir tiap token disimpan
+   di state, token fase `waiting` (ATH beku) selalu dicek dulu, sisanya
+   rotasi menurut waktu cek terakhir — bukan hanya termuda, karena sinyal
+   khas muncul umur ~0,5–1 jam dan sinyal terlewat hilang selamanya.
+   Log siklus mencatat terpantau/dicek/waiting/rentang umur dicek. Jeda
+   2,5 detik, cache per batas 5 menit. `athMcUsd` aproksimasi
    `entryMcUsd × (ath/entryPrice)` dicatat di log entry+exit; statistik
    band ATH MC ≤$200K vs >$200K tampil di Mini App.
 
@@ -40,6 +44,10 @@ caveat survivorship, bukan ekspektasi live):
 
 - Telegram label `[nixon-pullback]` (sinyal/entry/exit), menu cek CA
   (keadaan episode), status, posisi paper. Hanya chat ID di `.env`.
+  Polling `getUpdates` gagal: log menampilkan sebab jaringan (mis.
+  `fetch failed (ECONNRESET)`) + nomor kegagalan beruntun, backoff
+  eksponensial 5→60 detik (409: 30 detik, 429: ikut `retry_after`),
+  dan baris "polling pulih" saat sukses lagi.
 - Mini App port 8788: ekuitas, statistik, posisi, riwayat, validasi >1,2.
 - Data: `data/pullback-watch.json`, `data/pullback-positions.json`,
   `data/pullback-trades.jsonl`, `data/pullback-state.json`.
