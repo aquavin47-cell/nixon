@@ -13,6 +13,7 @@ export function parseGeckoPools(data, now = Date.now()) {
     out.push({
       mint, pairAddress: a.address || null, name: a.name || '?',
       mcUsd: Number(a.market_cap_usd ?? a.fdv_usd ?? 0),
+      pairCreatedAt: a.pool_created_at ? Date.parse(a.pool_created_at) : null,
       ageDays: a.pool_created_at ? (now - Date.parse(a.pool_created_at)) / 86400e3 : null,
       volumeH24Usd: Number(a.volume_usd?.h24 ?? 0),
     });
@@ -23,7 +24,7 @@ export function parseGeckoPools(data, now = Date.now()) {
 // Layak dipantau: pool PumpSwap segar (episode pullback terjadi jam-jam
 // pertama sesudah migrasi). Bukan filter entry — entry dari candle.
 export function worthWatching(pool, cfg = {}) {
-  const maxAgeH = cfg.pullback_max_age_hours ?? 48;
+  const maxAgeH = cfg.pullback_max_age_hours ?? 6;
   if (pool.ageDays == null || pool.ageDays * 24 > maxAgeH) return false;
   if (!(pool.mcUsd > 0)) return false;
   return true;

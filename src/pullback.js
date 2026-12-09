@@ -77,21 +77,36 @@ export function analyzeEpisode(candles, cfg = {}) {
 }
 
 // Pilih token yang dicek candle siklus ini dari watchlist (maks limit).
-// Prioritas: fase 'waiting' (ATH beku, sinyal bisa muncul candle ini)
-// selalu duluan; sisanya rotasi menurut waktu cek candle terakhir
-// (belum pernah dicek = paling dulu), tie-break umur termuda + volume.
-// Tanpa ini hanya token termuda yang pernah dicek dan sinyal token
-// lebih tua terlewat selamanya (sinyal lampau tidak dikejar).
+// Diagnosis VPS 2026-12-09: waiting tua + backlog rotasi token tua
+// memakan semua 24 slot (umur dicek 12-30 jam), padahal sinyal khas
+// umur 0,5-2 jam. Jadi: slot cadangan khusus token segar selalu ada,
+// lalu waiting termuda dulu, sisanya rotasi cek terlama.
 // tokenState: mint -> { phase, lastCandleCheckAt, ... } persisten.
-export function selectCandleChecks(tokens, tokenState = {}, limit = 24) {
+export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}) {
+  const cap = Math.max(0, limit);
+  const ageH = (t) => t.ageDays == null ? Infinity : t.ageDays * 24;
   const lastCheck = (t) => tokenState[t.mint]?.lastCandleCheckAt || 0;
   const isWaiting = (t) => tokenState[t.mint]?.phase === 'waiting';
-  return [...tokens].sort((a, b) =>
-    (isWaiting(b) - isWaiting(a)) ||
-    (lastCheck(a) - lastCheck(b)) ||
-    ((a.ageDays ?? 9) - (b.ageDays ?? 9)) ||
-    ((b.volumeH24Usd || 0) - (a.volumeH24Usd || 0)),
-  ).slice(0, Math.max(0, limit));
+  const freshAgeH = cfg.pullback_fresh_age_hours ?? 2;
+  const reserve = Math.min(cap, cfg.pullback_fresh_reserve_slots ?? Math.ceil(cap / 3));
+  const picked = [], seen = new Set();
+  const take = (list, max = cap) => {
+    for (const t of list) {
+      if (picked.length >= Math.min(cap, max)) break;
+      if (seen.has(t.mint)) continue;
+      seen.add(t.mint); picked.push(t);
+    }
+  };
+  const byAge = (a, b) => (ageH(a) - ageH(b)) || ((b.volumeH24Usd || 0) - (a.volumeH24Usd || 0));
+  // 1) Cadangan segar: token termuda umur <=freshAgeH selalu dapat slot.
+  take([...tokens].filter((t) => ageH(t) <= freshAgeH && !isWaiting(t)).sort(byAge), reserve);
+  // 2) Waiting termuda dulu (bukan waiting tua yang episodenya basi).
+  take([...tokens].filter(isWaiting).sort((a, b) => byAge(a, b) || (lastCheck(a) - lastCheck(b))));
+  // 3) Sisa slot: segar berikutnya, lalu rotasi cek terlama.
+  take([...tokens].filter((t) => ageH(t) <= freshAgeH).sort(byAge));
+  take([...tokens].sort((a, b) =>
+    (lastCheck(a) - lastCheck(b)) || byAge(a, b)));
+  return picked;
 }
 
 // Buang candle berjalan (belum tutup) dari ujung: candle ts + 300 > now.

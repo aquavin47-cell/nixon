@@ -51,13 +51,15 @@ ok(approxAthMcUsd(null, 100, 50) === null && approxAthMcUsd(50000, 100, 0) === n
 const pools = parseGeckoPools({ data: [{ attributes: { address: 'PAIR', name: 'X', market_cap_usd: '50000', pool_created_at: new Date().toISOString(), volume_usd: { h24: '1000' } }, relationships: { base_token: { data: { id: 'solana_MINT' } } } }] });
 ok(pools[0].mint === 'MINT' && worthWatching(pools[0], cfg), 'gecko pool segar');
 ok(!worthWatching({ ageDays: 3, mcUsd: 50000 }, cfg), 'pool tua dibuang');
+ok(!worthWatching({ ageDays: 7/24, mcUsd: 50000 }, cfg) && worthWatching({ ageDays: 5/24, mcUsd: 50000 }, cfg), 'watchlist maks 6 jam');
 // telegram routing + CA
 ok(extractCA('/cek ' + 'A'.repeat(40)) === 'A'.repeat(40), 'extract CA');
 ok(routeUpdate({ message: { chat: { id: 1 }, text: '/status' } }, 1).type === 'status', 'route status');
 ok(routeUpdate({ message: { chat: { id: 2 }, text: '/status' } }, 1).type === 'ignore', 'chat asing ignore');
 ok(formatCaReport({ token: { name: 'T', symbol: 'T', mint: 'M', mcUsd: 50000, ageDays: 0.5, venue: 'pumpswap', volumeH24Usd: 1000 }, episode: ep }).includes('SINYAL'), 'laporan CA sinyal');
-// cakupan: waiting selalu duluan walau lebih tua & baru dicek; sisanya
-// rotasi cek terlama (belum pernah dicek duluan), bukan hanya termuda
+// cakupan: slot cadangan segar selalu ada, waiting termuda dulu,
+// waiting tua/backlog rotasi tidak memakan semua slot (diagnosis VPS:
+// waiting 8-9 umur dicek 12-30 jam, 0 sinyal)
 const toks = [
   { mint: 'young', ageDays: 0.01, volumeH24Usd: 99999 },
   { mint: 'oldWaiting', ageDays: 1.5, volumeH24Usd: 10 },
@@ -70,7 +72,17 @@ const cov = {
   recentlyChecked: { phase: 'tracking', lastCandleCheckAt: 999999 },
 };
 const sel = selectCandleChecks(toks, cov, 3).map((t) => t.mint);
-ok(sel[0] === 'oldWaiting' && sel[1] === 'neverChecked' && sel[2] === 'young', 'waiting prioritas + rotasi cek terlama');
+ok(sel[0] === 'young' && sel.includes('oldWaiting'), 'segar dapat slot cadangan, waiting tetap dicek');
+// waiting muda mengalahkan waiting tua; segar tetap masuk walau waiting banyak
+const many = [
+  ...Array.from({length: 20}, (_, i) => ({ mint: 'oldW'+i, ageDays: 1, volumeH24Usd: 1 })),
+  { mint: 'youngW', ageDays: 1/24, volumeH24Usd: 1 },
+  { mint: 'fresh1', ageDays: 0.5/24, volumeH24Usd: 1 },
+  { mint: 'fresh2', ageDays: 1.5/24, volumeH24Usd: 1 },
+];
+const manyCov = Object.fromEntries(many.map((t) => [t.mint, { phase: t.mint.includes('W') ? 'waiting' : 'tracking', lastCandleCheckAt: 1 }]));
+const selMany = selectCandleChecks(many, manyCov, 6, { pullback_fresh_reserve_slots: 2 }).map((t) => t.mint);
+ok(selMany.includes('fresh1') && selMany.includes('fresh2') && selMany.includes('youngW'), 'cadangan segar + waiting muda di tengah waiting tua');
 ok(selectCandleChecks(toks, cov, 24).length === 4 && selectCandleChecks(toks, {}, 2)[0].mint === 'young', 'limit + tanpa state tie-break termuda');
 // polling telegram: backoff eksponensial, 409, retry_after, sebab jaringan
 ok(pollingBackoffMs(1, new Error('x')) === 5000 && pollingBackoffMs(3, new Error('x')) === 20000 && pollingBackoffMs(9, new Error('x')) === 60000, 'backoff eksponensial cap 60');

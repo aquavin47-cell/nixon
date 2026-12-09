@@ -15,7 +15,8 @@ caveat survivorship, bukan ekspektasi live):
 
 1. Discovery: DexScreener profiles/boosts + GeckoTerminal pools `pumpswap`
    (rotasi 2 halaman/siklus, jeda + cache anti-429). Watchlist persisten
-   token PumpSwap umur ≤48 jam, maks 120.
+   token PumpSwap umur ≤6 jam (dihitung dari waktu buat pair, bukan
+   terakhir terlihat), maks 120 termuda.
 2. Loop cepat sejajar batas candle 5 menit (+20 detik) agar entry segera
    sesudah close — entry telat 10 menit membunuh edge di backtest.
    Loop exit-watch terpisah 45 detik (config `pullback_exit_watch_sec`,
@@ -31,11 +32,13 @@ caveat survivorship, bukan ekspektasi live):
    tidak dikejar; 1 trade per token per episode.
 5. Paper: kas 1 SOL, size 0,1 SOL, maks 3 posisi, TP +40%, SL −25%,
    time-stop 12 jam, fee simulasi 0,5%/sisi. Candle dicek maks
-   24 token/siklus dari watchlist 120: fase terakhir tiap token disimpan
-   di state, token fase `waiting` (ATH beku) selalu dicek dulu, sisanya
-   rotasi menurut waktu cek terakhir — bukan hanya termuda, karena sinyal
-   khas muncul umur ~0,5–1 jam dan sinyal terlewat hilang selamanya.
-   Log siklus mencatat terpantau/dicek/waiting/rentang umur dicek. Jeda
+   24 token/siklus dari watchlist 120: 8 slot cadangan khusus token segar
+   umur ≤2 jam, lalu token fase `waiting` termuda dulu, sisanya rotasi
+   menurut waktu cek terakhir. (Diagnosis VPS 2026-12-09: waiting tua +
+   backlog rotasi memakan semua slot, umur dicek 12–30 jam, 0 sinyal —
+   padahal ATH median 0,3 jam dan low pullback median 0,6 jam.)
+   Log siklus mencatat terpantau/dicek/waiting+umurnya/segar dicek/
+   rentang umur dicek. Jeda
    2,5 detik, cache per batas 5 menit. `athMcUsd` aproksimasi
    `entryMcUsd × (ath/entryPrice)` dicatat di log entry+exit; statistik
    band ATH MC ≤$200K vs >$200K tampil di Mini App.

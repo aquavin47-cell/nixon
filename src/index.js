@@ -104,6 +104,7 @@ function parsePairs(pairs) {
     mcUsd: p.marketCap ?? p.fdv ?? 0,
     priceUsd: p.priceUsd ? Number(p.priceUsd) : null,
     volumeH24Usd: p.volume?.h24 ?? null,
+    pairCreatedAt: p.pairCreatedAt ?? null,
     ageDays: p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 86400e3 : null,
     venue: p.dexId,
   }));
@@ -125,22 +126,32 @@ async function enrich(mints) {
   return out;
 }
 
-// Watchlist persisten token migrasi segar; entri tua dibuang.
+// Watchlist persisten token migrasi segar; entri tua dibuang menurut
+// umur pair SEBENARNYA (bukan lastSeen — bug lama: token tua bertahan
+// 48 jam sejak terakhir terlihat dan cap volume mengusir token segar).
 function mergeWatch(tokens) {
   const watch = loadJson(WATCH_FILE, {});
   const now = Date.now();
+  const maxAgeH = cfg.pullback_max_age_hours ?? 6;
+  const createdOf = (w) => w.pairCreatedAt
+    ?? (w.ageDays != null && w.lastSeen ? w.lastSeen - w.ageDays * 86400e3 : null);
   for (const t of tokens) {
     if (t.venue !== 'pumpswap' || !worthWatching(t, cfg)) continue;
     watch[t.mint] = { ...t, lastSeen: now };
   }
-  const maxAgeMs = (cfg.pullback_max_age_hours ?? 48) * 3600e3;
   for (const mint of Object.keys(watch)) {
     const w = watch[mint];
-    if (now - (w.lastSeen || 0) > maxAgeMs) delete watch[mint];
+    const created = createdOf(w);
+    if (created == null || now - created > maxAgeH * 3600e3) { delete watch[mint]; continue; }
+    // Umur selalu dihitung ulang dari waktu buat pair.
+    w.pairCreatedAt = created;
+    w.ageDays = (now - created) / 86400e3;
   }
   const cap = cfg.pullback_max_watched ?? 120;
+  // Cap: termuda dulu — episode pullback hidup di jam pertama.
   const entries = Object.entries(watch)
-    .sort((a, b) => (b[1].volumeH24Usd || 0) - (a[1].volumeH24Usd || 0)).slice(0, cap);
+    .sort((a, b) => (a[1].ageDays ?? 9) - (b[1].ageDays ?? 9)
+      || (b[1].volumeH24Usd || 0) - (a[1].volumeH24Usd || 0)).slice(0, cap);
   const pruned = Object.fromEntries(entries);
   saveJson(WATCH_FILE, pruned);
   return entries.map(([, v]) => v);
@@ -206,9 +217,11 @@ async function runOnce() {
   // sinyal khas muncul umur ~0,5-1 jam dan terlewat = hilang selamanya.
   const openMints = new Set(book.positions.map((p) => p.mint));
   const eligible = watched.filter((t) => t.pairAddress && !openMints.has(t.mint));
-  const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 24);
-  const waitingTotal = eligible.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting').length;
+  const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 24, cfg);
+  const waitingBefore = eligible.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting');
+  const waitingTotal = waitingBefore.length;
   const waitingChecked = candidates.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting').length;
+  const waitingAgesBefore = waitingBefore.map((t) => t.ageDays).filter((a) => a != null).map((a) => a * 24);
   let signals = 0;
   for (const t of candidates) {
     const candles = closedCandles(await fetchCandles5m(t.pairAddress, cfg).catch(() => null));
@@ -258,18 +271,21 @@ async function runOnce() {
   const watchedMints = new Set(watched.map((t) => t.mint));
   for (const mint of Object.keys(pstate.episodes)) if (Date.now() - pstate.episodes[mint].at > 7 * 86400e3) delete pstate.episodes[mint];
   for (const mint of Object.keys(pstate.coverage)) {
-    if (!watchedMints.has(mint) && Date.now() - (pstate.coverage[mint].lastCandleCheckAt || 0) > 48 * 3600e3) delete pstate.coverage[mint];
+    if (!watchedMints.has(mint) && Date.now() - (pstate.coverage[mint].lastCandleCheckAt || 0) > (cfg.pullback_max_age_hours ?? 6) * 3600e3) delete pstate.coverage[mint];
   }
   saveState();
   const checkedAges = candidates.map((t) => t.ageDays).filter((a) => a != null).map((a) => a * 24);
   const ageRange = checkedAges.length
     ? `${Math.min(...checkedAges).toFixed(1)}-${Math.max(...checkedAges).toFixed(1)} jam` : '?';
+  const waitingAgeRange = waitingAgesBefore.length
+    ? `${Math.min(...waitingAgesBefore).toFixed(1)}-${Math.max(...waitingAgesBefore).toFixed(1)} jam` : '-';
+  const freshChecked = candidates.filter((t) => t.ageDays != null && t.ageDays * 24 <= (cfg.pullback_fresh_age_hours ?? 2)).length;
   state.status = 'online'; state.lastRunAt = Date.now();
   state.watched = watched.length; state.lastChecked = candidates.length; state.lastSignals = signals;
   state.lastWaiting = waitingTotal;
   state.lastCheckedAgeHours = checkedAges.length ? [Math.min(...checkedAges), Math.max(...checkedAges)] : null;
   refreshPaper();
-  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar, ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
+  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar, ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
   return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked };
 }
 
