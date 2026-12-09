@@ -1,0 +1,59 @@
+import assert from 'node:assert';
+import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd } from '../src/pullback.js';
+import { parseGeckoPools, worthWatching } from '../src/discovery.js';
+import { routeUpdate, extractCA, formatCaReport } from '../src/telegram.js';
+let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
+const cfg = {};
+const base = 1700000000;
+const mk = (i, o, h, l, c, v) => ({ ts: base + i * 300, o, h, l, c, v });
+// ATH 100, beku saat low 70, close zona -50% rasio rendah -> waiting
+let candles = [mk(0,40,60,38,55,1000), mk(1,55,85,54,80,2000), mk(2,80,100,78,95,3000), mk(3,95,96,70,74,500), mk(4,74,76,58,60,400), mk(5,60,62,48,50,100)];
+ok(analyzeEpisode(candles, cfg).phase === 'waiting', 'rasio rendah menunggu');
+// rasio hijau besar -> signal, gt1.2 tercatat
+candles[5] = mk(5,48,55,47,50,2000);
+let ep = analyzeEpisode(candles, cfg);
+ok(ep.phase === 'signal' && ep.depthPct === 50 && ep.ratio > 0.8 && ep.ratioGtRecord, 'sinyal zona+rasio');
+// sinyal lampau tidak dikejar
+candles.push(mk(6,50,52,49,51,100));
+ok(analyzeEpisode(candles, cfg).phase === 'passed', 'sinyal lampau passed');
+// tembus -80% sebelum sinyal -> invalid
+let dead = [mk(0,40,100,38,95,1000), mk(1,95,96,70,74,500), mk(2,74,75,15,20,900)];
+ok(analyzeEpisode(dead, cfg).phase === 'invalid', 'tembus 80 invalid');
+// lewat ATH beku -> invalid
+let over = [mk(0,40,100,38,95,1000), mk(1,95,96,70,74,500), mk(2,74,101,73,99,900)];
+ok(analyzeEpisode(over, cfg).phase === 'invalid', 'lewat ATH invalid');
+// belum pullback 25% -> tracking
+ok(analyzeEpisode([mk(0,40,100,90,95,1), mk(1,95,99,85,90,1)], cfg).phase === 'tracking', 'tracking');
+// rasio tak hingga
+ok(upDownRatio([mk(0,1,2,1,2,100)], 0, 0) === Infinity, 'rasio inf');
+ok(upDownRatio([mk(0,2,2,1,2,100)], 0, 0) === null, 'rasio null');
+// closedCandles membuang candle berjalan
+const now = (base + 10 * 300) * 1000;
+ok(closedCandles([mk(9,1,1,1,1,1), mk(10,1,1,1,1,1)], now).length === 1, 'candle tutup saja');
+// paper TP/SL/time-stop + fee
+const token = { mint: 'M', name: 'T', symbol: 'T', pairAddress: 'P', mcUsd: 50000 };
+const pos = openPullbackPosition({ id: 1, token, signal: ep, price: 50, now: 1000, cfg });
+ok(evaluatePullbackExit(pos, 70, 2000, cfg).type === 'tp', 'TP +40');
+ok(evaluatePullbackExit(pos, 37.5, 2000, cfg).type === 'sl', 'SL -25');
+ok(evaluatePullbackExit(pos, 50, 1000 + 12 * 3600e3, cfg).type === 'time_stop', 'time-stop');
+const rec = applyPullbackExit(pos, { type: 'tp' }, 70, 70000, 3000, cfg);
+ok(Math.abs(rec.pnlPct - 38.8) < 0.01, 'PnL TP fee 0,5%/sisi = +38,8%');
+const stats = pullbackStats([rec]);
+ok(stats.closed === 1 && stats.winRatePct === 100 && stats.ratioGtRecordClosed === 1, 'statistik + validasi 1.2');
+// athMcUsd aproksimasi: entry MC 50K di harga 50, ATH 100 -> 100K (band <=200K)
+ok(approxAthMcUsd(50000, 100, 50) === 100000 && pos.athMcUsd === 100000 && rec.athMcUsd === 100000, 'athMcUsd entry+exit');
+ok(stats.athMcLe200k.closed === 1 && stats.athMcGt200k.closed === 0, 'band ATH MC <=200K');
+const recHi = { ...rec, athMcUsd: 250000, totalPnlSol: -0.01, totalPnlPct: -10 };
+const stats2 = pullbackStats([rec, recHi]);
+ok(stats2.athMcGt200k.closed === 1 && stats2.athMcGt200k.winRatePct === 0 && stats2.athMcGt200k.expectancyPct === -10, 'band ATH MC >200K');
+ok(approxAthMcUsd(null, 100, 50) === null && approxAthMcUsd(50000, 100, 0) === null, 'athMcUsd tak diketahui null');
+// discovery parse + worth
+const pools = parseGeckoPools({ data: [{ attributes: { address: 'PAIR', name: 'X', market_cap_usd: '50000', pool_created_at: new Date().toISOString(), volume_usd: { h24: '1000' } }, relationships: { base_token: { data: { id: 'solana_MINT' } } } }] });
+ok(pools[0].mint === 'MINT' && worthWatching(pools[0], cfg), 'gecko pool segar');
+ok(!worthWatching({ ageDays: 3, mcUsd: 50000 }, cfg), 'pool tua dibuang');
+// telegram routing + CA
+ok(extractCA('/cek ' + 'A'.repeat(40)) === 'A'.repeat(40), 'extract CA');
+ok(routeUpdate({ message: { chat: { id: 1 }, text: '/status' } }, 1).type === 'status', 'route status');
+ok(routeUpdate({ message: { chat: { id: 2 }, text: '/status' } }, 1).type === 'ignore', 'chat asing ignore');
+ok(formatCaReport({ token: { name: 'T', symbol: 'T', mint: 'M', mcUsd: 50000, ageDays: 0.5, venue: 'pumpswap', volumeH24Usd: 1000 }, episode: ep }).includes('SINYAL'), 'laporan CA sinyal');
+console.log(`pullback ${n} check PASS`);
