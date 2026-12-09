@@ -75,33 +75,43 @@ ok(extractCA('/cek ' + 'A'.repeat(40)) === 'A'.repeat(40), 'extract CA');
 ok(routeUpdate({ message: { chat: { id: 1 }, text: '/status' } }, 1).type === 'status', 'route status');
 ok(routeUpdate({ message: { chat: { id: 2 }, text: '/status' } }, 1).type === 'ignore', 'chat asing ignore');
 ok(formatCaReport({ token: { name: 'T', symbol: 'T', mint: 'M', mcUsd: 50000, ageDays: 0.5, venue: 'pumpswap', volumeH24Usd: 1000 }, episode: ep }).includes('SINYAL'), 'laporan CA sinyal');
-// cakupan: slot cadangan segar selalu ada, waiting termuda dulu,
-// waiting tua/backlog rotasi tidak memakan semua slot (diagnosis VPS:
-// waiting 8-9 umur dicek 12-30 jam, 0 sinyal)
+// cakupan (diagnosis semalam 2026-12-09/10: watchlist 120 termuda
+// 1 menit, waiting 2-3, 0 sinyal): invalid/passed keluar dari cek,
+// waiting dulu, umur 15-120 menit rotasi cek terlama, lalu newborn.
+const min = (m) => m / 1440;
 const toks = [
-  { mint: 'young', ageDays: 0.01, volumeH24Usd: 99999 },
-  { mint: 'oldWaiting', ageDays: 1.5, volumeH24Usd: 10 },
-  { mint: 'neverChecked', ageDays: 1.0, volumeH24Usd: 10 },
-  { mint: 'recentlyChecked', ageDays: 0.02, volumeH24Usd: 99999 },
+  { mint: 'newborn', ageDays: min(3) },
+  { mint: 'deadInvalid', ageDays: min(60) },
+  { mint: 'donePassed', ageDays: min(45) },
+  { mint: 'wait1', ageDays: min(90) },
+  { mint: 'midOldCheck', ageDays: min(60) },
+  { mint: 'midNever', ageDays: min(30) },
+  { mint: 'midRecent', ageDays: min(20) },
+  { mint: 'oldToken', ageDays: min(300) },
 ];
 const cov = {
-  young: { phase: 'tracking', lastCandleCheckAt: 1000 },
-  oldWaiting: { phase: 'waiting', lastCandleCheckAt: 999999 },
-  recentlyChecked: { phase: 'tracking', lastCandleCheckAt: 999999 },
+  newborn: { phase: 'tracking', lastCandleCheckAt: 0 },
+  deadInvalid: { phase: 'invalid', lastCandleCheckAt: 0 },
+  donePassed: { phase: 'passed', lastCandleCheckAt: 0 },
+  wait1: { phase: 'waiting', lastCandleCheckAt: 999999 },
+  midOldCheck: { phase: 'tracking', lastCandleCheckAt: 1000 },
+  midRecent: { phase: 'tracking', lastCandleCheckAt: 999999 },
+  oldToken: { phase: 'tracking', lastCandleCheckAt: 0 },
 };
-const sel = selectCandleChecks(toks, cov, 3).map((t) => t.mint);
-ok(sel[0] === 'young' && sel.includes('oldWaiting'), 'segar dapat slot cadangan, waiting tetap dicek');
-// waiting muda mengalahkan waiting tua; segar tetap masuk walau waiting banyak
-const many = [
-  ...Array.from({length: 20}, (_, i) => ({ mint: 'oldW'+i, ageDays: 1, volumeH24Usd: 1 })),
-  { mint: 'youngW', ageDays: 1/24, volumeH24Usd: 1 },
-  { mint: 'fresh1', ageDays: 0.5/24, volumeH24Usd: 1 },
-  { mint: 'fresh2', ageDays: 1.5/24, volumeH24Usd: 1 },
-];
-const manyCov = Object.fromEntries(many.map((t) => [t.mint, { phase: t.mint.includes('W') ? 'waiting' : 'tracking', lastCandleCheckAt: 1 }]));
-const selMany = selectCandleChecks(many, manyCov, 6, { pullback_fresh_reserve_slots: 2 }).map((t) => t.mint);
-ok(selMany.includes('fresh1') && selMany.includes('fresh2') && selMany.includes('youngW'), 'cadangan segar + waiting muda di tengah waiting tua');
-ok(selectCandleChecks(toks, cov, 24).length === 4 && selectCandleChecks(toks, {}, 2)[0].mint === 'young', 'limit + tanpa state tie-break termuda');
+const sel = selectCandleChecks(toks, cov, 24).map((t) => t.mint);
+ok(!sel.includes('deadInvalid') && !sel.includes('donePassed'), 'invalid/passed keluar dari cek candle');
+ok(sel[0] === 'wait1', 'waiting dicek pertama');
+ok(sel.indexOf('midNever') < sel.indexOf('midOldCheck') && sel.indexOf('midOldCheck') < sel.indexOf('midRecent'), 'umur 15-120 rotasi cek terlama');
+ok(sel.indexOf('midRecent') < sel.indexOf('newborn') && sel.indexOf('newborn') < sel.indexOf('oldToken'), 'newborn sesudah jendela 15-120, token tua terakhir');
+ok(selectCandleChecks(toks, cov, 3).map((t) => t.mint).join() === 'wait1,midNever,midOldCheck', 'limit terisi waiting + jendela sinyal');
+// waiting banyak: semua waiting dulu, rotasi cek terlama di antara mereka
+const manyW = Array.from({length: 30}, (_, i) => ({ mint: 'w'+i, ageDays: min(60) }));
+const manyWCov = Object.fromEntries(manyW.map((t, i) => [t.mint, { phase: 'waiting', lastCandleCheckAt: i }]));
+ok(selectCandleChecks(manyW, manyWCov, 24)[0].mint === 'w0', 'waiting rotasi cek terlama bila melebihi limit');
+// new_pools berhenti paginasi bila halaman sudah lebih tua dari lookback
+let npCalls = 0;
+const npStop = await discoverNewPools({ state: {}, cfg: { pullback_new_pools_pages: 10, pullback_new_pools_delay_ms: 0, pullback_new_pools_cache_ms: 0, pullback_new_pools_lookback_min: 120 }, fetchJson: async () => { npCalls++; return { data: [npPool('OldMig', 'pumpswap', 300)] }; }, sleepFn: async () => {}, now: npNow });
+ok(npCalls === 1 && npStop.fetched.length === 1, 'new_pools berhenti di halaman tua, hemat kuota');
 // polling telegram: backoff eksponensial, 409, retry_after, sebab jaringan
 ok(pollingBackoffMs(1, new Error('x')) === 5000 && pollingBackoffMs(3, new Error('x')) === 20000 && pollingBackoffMs(9, new Error('x')) === 60000, 'backoff eksponensial cap 60');
 ok(pollingBackoffMs(1, { status: 409, message: '409' }) === 30000, 'backoff 409');

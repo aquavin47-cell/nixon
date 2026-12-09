@@ -39,13 +39,20 @@ export function worthWatching(pool, cfg = {}) {
 
 // --- new_pools: sumber utama token migrasi sejak awal ---
 // Endpoint berisi semua dex (pump-fun bonding, meteora, dll), 20 pool/
-// halaman, urut terbaru. Pool PumpSwap = token baru migrasi. Beberapa
-// halaman per poll agar migrasi tidak tenggelam launch bonding curve.
+// halaman, urut terbaru. Pool PumpSwap = token baru migrasi. 10 halaman
+// per poll: launch bonding curve membanjiri halaman awal sehingga
+// migrasi beberapa menit lalu mudah tenggelam di luar 3 halaman
+// (diagnosis semalam: watchlist penuh tapi waiting hanya 2-3).
+// Hemat panggilan: berhenti paginasi bila seluruh halaman sudah lebih
+// tua dari jendela prioritas cek (default 120 menit) — halaman lebih
+// dalam pasti lebih tua lagi; dan rotasi pools pumpswap per siklus
+// dimatikan di config (new_pools menggantikannya).
 // Hormati 429: backoff eksponensial (atau retry_after), state persisten
 // di pstate.newPools { failures, nextAllowedAt, lastPollAt }.
 let newPoolsCache = null; // { at, pools: Map }
 export async function discoverNewPools({ state, cfg = {}, fetchJson, sleepFn = sleep, now = Date.now() }) {
-  const pages = cfg.pullback_new_pools_pages ?? 3;
+  const pages = cfg.pullback_new_pools_pages ?? 10;
+  const lookbackMs = (cfg.pullback_new_pools_lookback_min ?? 120) * 60000;
   const delayMs = cfg.pullback_new_pools_delay_ms ?? 1500;
   const cacheMs = cfg.pullback_new_pools_cache_ms ?? 60000;
   state.newPools ||= { failures: 0, nextAllowedAt: 0, lastPollAt: 0 };
@@ -61,12 +68,16 @@ export async function discoverNewPools({ state, cfg = {}, fetchJson, sleepFn = s
   for (let page = 1; page <= pages; page++) {
     try {
       const data = await fetchJson(`https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=${page}&include=dex,base_token`);
-      for (const p of parseGeckoPools(data, now)) {
+      const parsed = parseGeckoPools(data, now);
+      for (const p of parsed) {
         if (p.dexId !== 'pumpswap') continue; // hanya migrasi
         if (!worthWatching(p, cfg)) continue;
         if (!pools.has(p.mint)) pools.set(p.mint, p); // dedupe antar halaman
       }
       fetched.push(String(page));
+      // Seluruh halaman lebih tua dari lookback: berhenti, hemat kuota.
+      const created = parsed.map((p) => p.pairCreatedAt).filter(Boolean);
+      if (created.length && Math.max(...created) < now - lookbackMs) break;
     } catch (e) {
       const status = e.status ?? Number(String(e.message).match(/^(\d{3})\b/)?.[1]);
       if (status === 429) {

@@ -151,23 +151,31 @@ function mergeWatch(tokens) {
     if (t.venue !== 'pumpswap' || !worthWatching(t, cfg)) continue;
     watch[t.mint] = { ...t, lastSeen: now };
   }
+  let expired = 0;
   for (const mint of Object.keys(watch)) {
     const w = watch[mint];
     const created = createdOf(w);
-    if (created == null || now - created > maxAgeH * 3600e3) { delete watch[mint]; continue; }
+    if (created == null || now - created > maxAgeH * 3600e3) { delete watch[mint]; expired++; continue; }
     // Umur selalu dihitung ulang dari waktu buat pair.
     w.pairCreatedAt = created;
     w.ageDays = (now - created) / 86400e3;
   }
   const cap = cfg.pullback_max_watched ?? 120;
   // Cap: termuda dulu — episode pullback hidup di jam pertama.
-  const entries = Object.entries(watch)
+  const sorted = Object.entries(watch)
     .sort((a, b) => (a[1].ageDays ?? 9) - (b[1].ageDays ?? 9)
-      || (b[1].volumeH24Usd || 0) - (a[1].volumeH24Usd || 0)).slice(0, cap);
+      || (b[1].volumeH24Usd || 0) - (a[1].volumeH24Usd || 0));
+  expired += Math.max(0, sorted.length - cap);
+  const entries = sorted.slice(0, cap);
   const pruned = Object.fromEntries(entries);
   saveJson(WATCH_FILE, pruned);
-  return entries.map(([, v]) => v);
+  const out = entries.map(([, v]) => v);
+  out.expired = expired; // untuk log funnel siklus
+  return out;
 }
+// Watchlist tersimpan, umur dihitung ulang + yang kedaluwarsa dibuang.
+// Dipakai agar cek candle jalan SEBELUM discovery siklus ini.
+const loadWatch = () => mergeWatch([]);
 
 const REASON = { tp: 'TP +40%', sl: 'SL -25%', time_stop: 'time-stop 12 jam' };
 // Antrean tulis buku paper: runOnce (entry) dan exit-watch (exit) tidak
@@ -218,18 +226,27 @@ async function exitWatchLoop() {
 }
 
 async function runOnce() {
-  const disc = await discoverMints();
-  const fresh = await enrich(disc.mints);
-  // Pool new_pools masuk watchlist walau DexScreener belum mengindeksnya;
-  // data DexScreener (lebih kaya) menimpa bila ada.
-  const watched = mergeWatch([...disc.newPools, ...fresh]);
-  const byMint = new Map(fresh.map((t) => [t.mint, t]));
-  for (const w of watched) if (!byMint.has(w.mint)) byMint.set(w.mint, w);
-  await monitorPositions(byMint);
+  const cycleStart = Date.now();
+  // Cek candle SEBELUM discovery: sinyal hanya sah <7 menit sesudah
+  // close, sedangkan discovery+enrich memakan menit-menit pertama
+  // siklus dan menelatkan entry (diagnosis semalam 0 sinyal).
+  // Watchlist persisten + polling new_pools antar-siklus sudah
+  // memuat token segar; discovery siklus ini mengisi siklus berikut.
+  // Bootstrap: watchlist kosong (start pertama) -> discovery dulu.
+  let watched = loadWatch();
+  let expired = watched.expired || 0;
+  let bootstrapped = false;
+  if (!watched.length) {
+    const disc = await discoverMints();
+    const fresh = await enrich(disc.mints);
+    watched = mergeWatch([...disc.newPools, ...fresh]);
+    expired += watched.expired || 0;
+    bootstrapped = true;
+  }
+  const byMint = new Map(watched.map((t) => [t.mint, t]));
 
-  // Cek candle 5m (batasi per siklus): token fase 'waiting' selalu
-  // duluan, sisanya rotasi waktu cek terakhir — bukan hanya termuda,
-  // sinyal khas muncul umur ~0,5-1 jam dan terlewat = hilang selamanya.
+  // Cek candle 5m (batasi per siklus): invalid/passed keluar, waiting
+  // dulu, lalu umur 15-120 menit rotasi cek terlama, lalu newborn.
   const openMints = new Set(book.positions.map((p) => p.mint));
   const eligible = watched.filter((t) => t.pairAddress && !openMints.has(t.mint));
   const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 24, cfg);
@@ -237,17 +254,19 @@ async function runOnce() {
   const waitingTotal = waitingBefore.length;
   const waitingChecked = candidates.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting').length;
   const waitingAgesBefore = waitingBefore.map((t) => t.ageDays).filter((a) => a != null).map((a) => a * 24);
-  let signals = 0;
+  let signals = 0, candleFailed = 0, passedNew = 0;
   for (const t of candidates) {
     const candles = closedCandles(await fetchCandles5m(t.pairAddress, cfg).catch(() => null));
     await sleep(cfg.pullback_candle_delay_ms ?? 2500);
     const prevCov = pstate.coverage[t.mint] || {};
     if (!candles?.length) {
+      candleFailed++;
       // Gagal/kosong tetap dihitung dicek agar rotasi jalan; fase lama dipertahankan.
       pstate.coverage[t.mint] = { ...prevCov, lastCandleCheckAt: Date.now(), lastCandleErrorAt: Date.now() };
       continue;
     }
     const ep = analyzeEpisode(candles, cfg);
+    if (ep.phase === 'passed' && prevCov.phase !== 'passed') passedNew++;
     pstate.coverage[t.mint] = {
       phase: ep.phase, depthPct: ep.depthPct ?? null,
       ratio: ep.ratio ?? null, ratioInfinite: !!ep.ratioInfinite,
@@ -263,7 +282,12 @@ async function runOnce() {
     signals++;
     pstate.episodes[t.mint] = { episodeKey: ep.episodeKey, at: Date.now(), action: 'signal' };
     saveState();
-    const price = byMint.get(t.mint)?.priceUsd || ep.signalClose;
+    // Harga/MC segar hanya saat sinyal (1 panggilan), karena cek candle
+    // kini jalan sebelum discovery/enrich siklus ini.
+    let live = null;
+    try { live = (await fetchTokensBatch([t.mint]))[0] || null; } catch { /* fallback di bawah */ }
+    if (live) { byMint.set(t.mint, live); t.mcUsd = live.mcUsd ?? t.mcUsd; }
+    const price = live?.priceUsd || ep.signalClose;
     await notify(`[nixon-pullback] SINYAL ${t.name} (${t.symbol})\nClose 5m di zona -${ep.depthPct.toFixed(1)}% ATH beku · rasio up/down-volume ${ep.ratioInfinite ? '∞' : ep.ratio.toFixed(2)}${ep.ratioGtRecord ? ' (>1,2 ✓ validasi)' : ''}\nMC ${fmtUsd(t.mcUsd)} · umur pair ${t.ageDays != null ? (t.ageDays * 24).toFixed(1) + ' jam' : '?'} · TP +${cfg.pullback_tp_pct}% · SL -${cfg.pullback_sl_pct}% · time-stop ${cfg.pullback_time_stop_hours} jam\nCA: ${t.mint}`);
     // Mutasi buku lewat antrean yang sama dengan exit-watch.
     const opened = await withBookLock(() => {
@@ -282,6 +306,20 @@ async function runOnce() {
     const trig = pullbackTriggers(opened, cfg);
     await notify(`[nixon-pullback] ENTRY paper ${opened.name} (${opened.symbol}) ${opened.sizeSol} SOL\nMC ${fmtUsd(opened.entryMcUsd)} · ATH MC ±${fmtUsd(opened.athMcUsd)} · TP ${fmtUsd(trig.tpMcUsd)} · SL ${fmtUsd(trig.slMcUsd)} · kas sisa ${book.cashSol.toFixed(4)} SOL\nCA: ${opened.mint}`);
   }
+  // Discovery sesudah cek candle: mengisi watchlist siklus berikut
+  // (polling new_pools antar-siklus tetap jalan). Posisi dimonitor
+  // dengan data segar ini; exit-watch 45 detik tetap jalur utama exit.
+  if (!bootstrapped) {
+    const disc = await discoverMints();
+    const fresh = await enrich(disc.mints);
+    // Pool new_pools masuk watchlist walau DexScreener belum mengindeksnya;
+    // data DexScreener (lebih kaya) menimpa bila ada.
+    watched = mergeWatch([...disc.newPools, ...fresh]);
+    expired += watched.expired || 0;
+    for (const t of fresh) byMint.set(t.mint, t);
+    for (const w of watched) if (!byMint.has(w.mint)) byMint.set(w.mint, w);
+  }
+  await monitorPositions(byMint);
   // Bersihkan episode + cakupan lama (token tak lagi dipantau & cek >48 jam).
   const watchedMints = new Set(watched.map((t) => t.mint));
   for (const mint of Object.keys(pstate.episodes)) if (Date.now() - pstate.episodes[mint].at > 7 * 86400e3) delete pstate.episodes[mint];
@@ -302,8 +340,17 @@ async function runOnce() {
   refreshPaper();
   const youngestWatchedMin = watched.length
     ? Math.min(...watched.map((t) => (t.ageDays ?? 9) * 1440)) : null;
+  // Funnel fase watchlist sesudah siklus: di mana token berhenti.
+  const phaseCount = { tracking: 0, waiting: 0, signal: 0, invalid: 0, passed: 0, belum_dicek: 0 };
+  for (const w of watched) {
+    const ph = pstate.coverage[w.mint]?.phase;
+    phaseCount[ph in phaseCount ? ph : 'belum_dicek']++;
+  }
+  const funnel = Object.entries(phaseCount).map(([k, v]) => `${k} ${v}`).join(', ');
+  const durationSec = ((Date.now() - cycleStart) / 1000).toFixed(0);
   console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar (termuda ${youngestWatchedMin != null ? youngestWatchedMin.toFixed(1) + ' menit' : '-'}), ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
-  return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked };
+  console.log(`[nixon-pullback] funnel: ${funnel}; passed baru ${passedNew}, expired ${expired}, candle gagal ${candleFailed}/${candidates.length}, durasi siklus ${durationSec} dtk`);
+  return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked, passedNew, expired, candleFailed };
 }
 
 async function checkCA(ca) {

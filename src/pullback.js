@@ -77,35 +77,42 @@ export function analyzeEpisode(candles, cfg = {}) {
 }
 
 // Pilih token yang dicek candle siklus ini dari watchlist (maks limit).
-// Diagnosis VPS 2026-12-09: waiting tua + backlog rotasi token tua
-// memakan semua 24 slot (umur dicek 12-30 jam), padahal sinyal khas
-// umur 0,5-2 jam. Jadi: slot cadangan khusus token segar selalu ada,
-// lalu waiting termuda dulu, sisanya rotasi cek terlama.
+// Diagnosis semalam 2026-12-09/10: watchlist 120 termuda 1 menit,
+// waiting hanya 2-3, 0 sinyal. Slot cek habis untuk token yang
+// episodenya sudah selesai (invalid/passed dicek ulang terus) dan
+// newborn <15 menit yang episodenya belum mungkin terbentuk
+// (ATH median 0,3 jam, sinyal median ~37 menit), sementara token
+// umur 15-120 menit — jendela sinyal sebenarnya — antre rotasi.
+// Urutan sekarang:
+//  0) invalid/passed KELUAR dari cek candle selamanya (episode selesai;
+//     analyzeEpisode dari candle awal akan selalu mengembalikan fase
+//     yang sama, jadi cek ulang tidak pernah menghasilkan sinyal).
+//  1) waiting (cek terlama dulu agar semua waiting kebagian bila >limit).
+//  2) umur 15-120 menit, rotasi cek terlama (belum pernah dicek = 0).
+//  3) newborn <15 menit (yang paling dekat 15 menit dulu).
+//  4) sisanya >120 menit, rotasi cek terlama.
 // tokenState: mint -> { phase, lastCandleCheckAt, ... } persisten.
 export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}) {
   const cap = Math.max(0, limit);
-  const ageH = (t) => t.ageDays == null ? Infinity : t.ageDays * 24;
+  const ageMin = (t) => t.ageDays == null ? Infinity : t.ageDays * 1440;
   const lastCheck = (t) => tokenState[t.mint]?.lastCandleCheckAt || 0;
-  const isWaiting = (t) => tokenState[t.mint]?.phase === 'waiting';
-  const freshAgeH = cfg.pullback_fresh_age_hours ?? 2;
-  const reserve = Math.min(cap, cfg.pullback_fresh_reserve_slots ?? Math.ceil(cap / 3));
+  const phase = (t) => tokenState[t.mint]?.phase;
+  const minAgeMin = cfg.pullback_check_min_age_min ?? 15;
+  const prioMaxAgeMin = cfg.pullback_check_priority_max_age_min ?? 120;
+  const eligible = tokens.filter((t) => phase(t) !== 'invalid' && phase(t) !== 'passed');
   const picked = [], seen = new Set();
-  const take = (list, max = cap) => {
+  const take = (list) => {
     for (const t of list) {
-      if (picked.length >= Math.min(cap, max)) break;
+      if (picked.length >= cap) break;
       if (seen.has(t.mint)) continue;
       seen.add(t.mint); picked.push(t);
     }
   };
-  const byAge = (a, b) => (ageH(a) - ageH(b)) || ((b.volumeH24Usd || 0) - (a.volumeH24Usd || 0));
-  // 1) Cadangan segar: token termuda umur <=freshAgeH selalu dapat slot.
-  take([...tokens].filter((t) => ageH(t) <= freshAgeH && !isWaiting(t)).sort(byAge), reserve);
-  // 2) Waiting termuda dulu (bukan waiting tua yang episodenya basi).
-  take([...tokens].filter(isWaiting).sort((a, b) => byAge(a, b) || (lastCheck(a) - lastCheck(b))));
-  // 3) Sisa slot: segar berikutnya, lalu rotasi cek terlama.
-  take([...tokens].filter((t) => ageH(t) <= freshAgeH).sort(byAge));
-  take([...tokens].sort((a, b) =>
-    (lastCheck(a) - lastCheck(b)) || byAge(a, b)));
+  const byLastCheck = (a, b) => (lastCheck(a) - lastCheck(b)) || (ageMin(a) - ageMin(b));
+  take(eligible.filter((t) => phase(t) === 'waiting').sort(byLastCheck));
+  take(eligible.filter((t) => phase(t) !== 'waiting' && ageMin(t) >= minAgeMin && ageMin(t) <= prioMaxAgeMin).sort(byLastCheck));
+  take(eligible.filter((t) => ageMin(t) < minAgeMin).sort((a, b) => byLastCheck(a, b) || (ageMin(b) - ageMin(a))));
+  take([...eligible].sort(byLastCheck));
   return picked;
 }
 

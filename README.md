@@ -14,17 +14,23 @@ data latih saja; expectancy semua +11,38%, uji +8,26%, WR 56%, n=25 —
 caveat survivorship, bukan ekspektasi live):
 
 1. Discovery tiga sumber digabung + dedupe mint: GeckoTerminal
-   `new_pools` terfilter dex `pumpswap` (3 halaman, polling tiap 90 detik
+   `new_pools` terfilter dex `pumpswap` (10 halaman/poll, berhenti
+   paginasi bila halaman sudah >120 menit, polling tiap 150 detik
    di antara siklus candle + tiap siklus; 429 = backoff eksponensial/
    `retry_after`, state di `pullback-state.json`) agar token migrasi
-   dipantau sejak menit pertama, DexScreener profiles/boosts, dan
-   GeckoTerminal pools `pumpswap` (rotasi 2 halaman/siklus, jeda + cache
-   anti-429). Log discovery menyebut sumber + umur token termuda.
+   dipantau sejak menit pertama, dan DexScreener profiles/boosts.
+   Rotasi GeckoTerminal pools `pumpswap` dimatikan di config
+   (`pullback_gecko_pages_per_cycle: 0`) untuk menghemat kuota Gecko
+   bagi new_pools 10 halaman + cek candle. Log discovery menyebut
+   sumber + umur token termuda.
    Watchlist persisten
    token PumpSwap umur ≤6 jam (dihitung dari waktu buat pair, bukan
    terakhir terlihat), maks 120 termuda.
 2. Loop cepat sejajar batas candle 5 menit (+20 detik) agar entry segera
    sesudah close — entry telat 10 menit membunuh edge di backtest.
+   Cek candle jalan SEBELUM discovery siklus itu (watchlist persisten +
+   polling new_pools antar-siklus sudah memuat token segar); discovery
+   mengisi siklus berikut. Harga/MC segar diambil hanya saat sinyal.
    Loop exit-watch terpisah 45 detik (config `pullback_exit_watch_sec`,
    dibatasi 30–60) khusus posisi terbuka maks 3: satu batch DexScreener
    per putaran, `monitorPositions` yang sama, mutasi buku paper antre
@@ -38,13 +44,15 @@ caveat survivorship, bukan ekspektasi live):
    tidak dikejar; 1 trade per token per episode.
 5. Paper: kas 1 SOL, size 0,1 SOL, maks 3 posisi, TP +40%, SL −25%,
    time-stop 12 jam, fee simulasi 0,5%/sisi. Candle dicek maks
-   24 token/siklus dari watchlist 120: 8 slot cadangan khusus token segar
-   umur ≤2 jam, lalu token fase `waiting` termuda dulu, sisanya rotasi
-   menurut waktu cek terakhir. (Diagnosis VPS 2026-12-09: waiting tua +
-   backlog rotasi memakan semua slot, umur dicek 12–30 jam, 0 sinyal —
-   padahal ATH median 0,3 jam dan low pullback median 0,6 jam.)
+   24 token/siklus dari watchlist 120: token fase `invalid`/`passed`
+   keluar dari cek selamanya (episode selesai), lalu `waiting`, lalu
+   umur 15–120 menit rotasi cek terlama, lalu newborn <15 menit, lalu
+   sisanya. (Diagnosis semalam 2026-12-09/10: watchlist 120 termuda
+   1 menit, waiting hanya 2–3, 0 sinyal — slot habis untuk episode
+   selesai dan newborn yang episodenya belum terbentuk.)
    Log siklus mencatat terpantau/dicek/waiting+umurnya/segar dicek/
-   rentang umur dicek. Jeda
+   rentang umur dicek, plus baris funnel: hitungan fase watchlist,
+   passed baru, expired, candle gagal, durasi siklus. Jeda
    2,5 detik, cache per batas 5 menit. `athMcUsd` aproksimasi
    `entryMcUsd × (ath/entryPrice)` dicatat di log entry+exit; statistik
    band ATH MC ≤$200K vs >$200K tampil di Mini App.
