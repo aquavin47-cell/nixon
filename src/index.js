@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverGecko, worthWatching } from './discovery.js';
+import { discoverGecko, discoverNewPools, worthWatching } from './discovery.js';
 import {
   analyzeEpisode, closedCandles, fetchCandles5m, openPullbackPosition, selectCandleChecks,
   entryCostSol, pullbackTriggers, evaluatePullbackExit, applyPullbackExit,
@@ -57,7 +57,13 @@ function refreshPaper() {
 
 async function getJson(url) {
   const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
-  if (!r.ok) throw new Error(`${r.status} ${url}`);
+  if (!r.ok) {
+    const e = new Error(`${r.status} ${url}`);
+    e.status = r.status;
+    const ra = Number(r.headers.get('retry-after'));
+    if (ra > 0) e.retryAfterSec = ra;
+    throw e;
+  }
   return r.json();
 }
 async function notify(text) {
@@ -70,23 +76,29 @@ async function notify(text) {
   if (r && !r.ok) console.log(`[nixon-pullback] telegram gagal ${r.status}`);
 }
 
-// Discovery segar: DexScreener profiles/boosts + GeckoTerminal pools pumpswap.
+// Discovery segar, tiga sumber digabung + dedupe mint:
+// new_pools PumpSwap (utama, migrasi sejak awal) + DexScreener
+// profiles/boosts + GeckoTerminal pools pumpswap rotasi halaman.
 async function discoverMints() {
   const mints = new Set();
+  let dexCount = 0;
   for (const url of [
     'https://api.dexscreener.com/token-profiles/latest/v1',
     'https://api.dexscreener.com/token-boosts/top/v1',
     'https://api.dexscreener.com/token-boosts/latest/v1',
   ]) {
-    try { for (const p of await getJson(url)) if (p.chainId === 'solana' && p.tokenAddress) mints.add(p.tokenAddress); }
+    try { for (const p of await getJson(url)) if (p.chainId === 'solana' && p.tokenAddress) { mints.add(p.tokenAddress); dexCount++; } }
     catch (e) { console.log(`[nixon-pullback] discovery dexscreener gagal: ${e.message}`); }
     await sleep(300);
   }
+  const newPools = await discoverNewPools({ state: pstate, cfg, fetchJson: getJson });
   const gecko = await discoverGecko({ state: pstate, cfg, fetchJson: getJson });
   pstate.nextGeckoPage = gecko.nextGeckoPage; saveState();
+  for (const mint of newPools.pools.keys()) mints.add(mint);
   for (const mint of gecko.pools.keys()) mints.add(mint);
-  console.log(`[nixon-pullback] discovery: dexscreener+gecko halaman ${gecko.fetched.join(',')} -> ${mints.size} mint (${gecko.pools.size} dari gecko)`);
-  return mints;
+  const youngest = newPools.youngestMin != null ? `, termuda ${newPools.youngestMin.toFixed(1)} menit` : '';
+  console.log(`[nixon-pullback] discovery: new_pools halaman ${newPools.fetched.join(',')} -> ${newPools.pools.size} pumpswap${youngest}; dexscreener ${dexCount}; gecko halaman ${gecko.fetched.join(',')} -> ${gecko.pools.size}; total dedupe ${mints.size} mint`);
+  return { mints, newPools: [...newPools.pools.values()] };
 }
 
 // Batch pair DexScreener: venue, MC, harga, volume, umur pair.
@@ -206,8 +218,11 @@ async function exitWatchLoop() {
 }
 
 async function runOnce() {
-  const fresh = await enrich(await discoverMints());
-  const watched = mergeWatch(fresh);
+  const disc = await discoverMints();
+  const fresh = await enrich(disc.mints);
+  // Pool new_pools masuk watchlist walau DexScreener belum mengindeksnya;
+  // data DexScreener (lebih kaya) menimpa bila ada.
+  const watched = mergeWatch([...disc.newPools, ...fresh]);
   const byMint = new Map(fresh.map((t) => [t.mint, t]));
   for (const w of watched) if (!byMint.has(w.mint)) byMint.set(w.mint, w);
   await monitorPositions(byMint);
@@ -285,7 +300,9 @@ async function runOnce() {
   state.lastWaiting = waitingTotal;
   state.lastCheckedAgeHours = checkedAges.length ? [Math.min(...checkedAges), Math.max(...checkedAges)] : null;
   refreshPaper();
-  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar, ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
+  const youngestWatchedMin = watched.length
+    ? Math.min(...watched.map((t) => (t.ageDays ?? 9) * 1440)) : null;
+  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar (termuda ${youngestWatchedMin != null ? youngestWatchedMin.toFixed(1) + ' menit' : '-'}), ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
   return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked };
 }
 
@@ -348,3 +365,22 @@ async function loop() {
 }
 loop();
 exitWatchLoop();
+// Polling new_pools di antara siklus candle: token migrasi masuk
+// watchlist menit-menit pertama, tidak menunggu siklus 5 menit berikut.
+// mergeWatch sinkron (fs sync) jadi tidak tabrakan tulis dengan runOnce.
+const newPoolsPollSec = Math.min(180, Math.max(60, cfg.pullback_new_pools_poll_sec ?? 90));
+async function newPoolsLoop() {
+  try {
+    const r = await discoverNewPools({ state: pstate, cfg, fetchJson: getJson });
+    saveState();
+    if (r.pools.size) {
+      const watched = mergeWatch([...r.pools.values()]);
+      const youngest = r.youngestMin != null ? `, termuda ${r.youngestMin.toFixed(1)} menit` : '';
+      console.log(`[nixon-pullback] new_pools halaman ${r.fetched.join(',')}: ${r.pools.size} pumpswap${youngest}, watchlist ${watched.length}`);
+    } else {
+      console.log(`[nixon-pullback] new_pools halaman ${r.fetched.join(',')}: 0 pumpswap`);
+    }
+  } catch (e) { console.log(`[nixon-pullback] new_pools error: ${e.stack || e.message}`); }
+  setTimeout(newPoolsLoop, newPoolsPollSec * 1000);
+}
+setTimeout(newPoolsLoop, newPoolsPollSec * 1000);

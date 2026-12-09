@@ -1,5 +1,8 @@
-// Discovery token migrasi PumpSwap segar: DexScreener profiles/boosts +
-// GeckoTerminal pools dex pumpswap (rotasi halaman, jeda + cache anti-429).
+// Discovery token migrasi PumpSwap segar:
+// 1) GeckoTerminal new_pools (polling 1-2 menit, filter dex=pumpswap) —
+//    token migrasi tertangkap menit-menit pertama, sebelum ATH episode.
+// 2) DexScreener profiles/boosts + GeckoTerminal pools dex pumpswap
+//    (rotasi halaman, jeda + cache anti-429) sebagai pelengkap.
 // Hanya mint + pair yang diambil; keputusan play dari candle 5m.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -10,9 +13,13 @@ export function parseGeckoPools(data, now = Date.now()) {
     const baseId = p.relationships?.base_token?.data?.id || '';
     const mint = baseId.startsWith('solana_') ? baseId.slice('solana_'.length) : null;
     if (!mint || mint === 'So11111111111111111111111111111111111111112') continue;
+    const dexId = p.relationships?.dex?.data?.id || null;
     out.push({
       mint, pairAddress: a.address || null, name: a.name || '?',
+      symbol: (a.name || '?').split(' / ')[0],
+      dexId, venue: dexId,
       mcUsd: Number(a.market_cap_usd ?? a.fdv_usd ?? 0),
+      priceUsd: a.base_token_price_usd ? Number(a.base_token_price_usd) : null,
       pairCreatedAt: a.pool_created_at ? Date.parse(a.pool_created_at) : null,
       ageDays: a.pool_created_at ? (now - Date.parse(a.pool_created_at)) / 86400e3 : null,
       volumeH24Usd: Number(a.volume_usd?.h24 ?? 0),
@@ -28,6 +35,65 @@ export function worthWatching(pool, cfg = {}) {
   if (pool.ageDays == null || pool.ageDays * 24 > maxAgeH) return false;
   if (!(pool.mcUsd > 0)) return false;
   return true;
+}
+
+// --- new_pools: sumber utama token migrasi sejak awal ---
+// Endpoint berisi semua dex (pump-fun bonding, meteora, dll), 20 pool/
+// halaman, urut terbaru. Pool PumpSwap = token baru migrasi. Beberapa
+// halaman per poll agar migrasi tidak tenggelam launch bonding curve.
+// Hormati 429: backoff eksponensial (atau retry_after), state persisten
+// di pstate.newPools { failures, nextAllowedAt, lastPollAt }.
+let newPoolsCache = null; // { at, pools: Map }
+export async function discoverNewPools({ state, cfg = {}, fetchJson, sleepFn = sleep, now = Date.now() }) {
+  const pages = cfg.pullback_new_pools_pages ?? 3;
+  const delayMs = cfg.pullback_new_pools_delay_ms ?? 1500;
+  const cacheMs = cfg.pullback_new_pools_cache_ms ?? 60000;
+  state.newPools ||= { failures: 0, nextAllowedAt: 0, lastPollAt: 0 };
+  const st = state.newPools;
+  if (now < (st.nextAllowedAt || 0)) {
+    return { pools: newPoolsCache?.pools || new Map(), fetched: ['backoff'], backoff: true, youngestMin: youngestMin(newPoolsCache?.pools, now) };
+  }
+  if (newPoolsCache && now - newPoolsCache.at < cacheMs) {
+    return { pools: newPoolsCache.pools, fetched: ['cache'], cached: true, youngestMin: youngestMin(newPoolsCache.pools, now) };
+  }
+  const pools = new Map();
+  const fetched = [];
+  for (let page = 1; page <= pages; page++) {
+    try {
+      const data = await fetchJson(`https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=${page}&include=dex,base_token`);
+      for (const p of parseGeckoPools(data, now)) {
+        if (p.dexId !== 'pumpswap') continue; // hanya migrasi
+        if (!worthWatching(p, cfg)) continue;
+        if (!pools.has(p.mint)) pools.set(p.mint, p); // dedupe antar halaman
+      }
+      fetched.push(String(page));
+    } catch (e) {
+      const status = e.status ?? Number(String(e.message).match(/^(\d{3})\b/)?.[1]);
+      if (status === 429) {
+        st.failures = (st.failures || 0) + 1;
+        const retryMs = e.retryAfterSec ? e.retryAfterSec * 1000 : null;
+        const backoffMs = retryMs ?? Math.min(300000, 30000 * 2 ** (st.failures - 1));
+        st.nextAllowedAt = now + backoffMs;
+        fetched.push(`${page}(429, backoff ${Math.round(backoffMs / 1000)} dtk)`);
+        console.log(`[nixon-pullback] discovery new_pools 429 halaman ${page}: backoff ${Math.round(backoffMs / 1000)} detik`);
+        break; // jangan hantam lagi siklus ini
+      }
+      console.log(`[nixon-pullback] discovery new_pools halaman ${page} gagal: ${e.message}`);
+      fetched.push(`${page}(gagal)`);
+    }
+    if (page < pages) await sleepFn(delayMs);
+  }
+  st.lastPollAt = now;
+  if (fetched.some((f) => /^\d+$/.test(f))) {
+    st.failures = 0; st.nextAllowedAt = 0;
+    newPoolsCache = { at: now, pools };
+  }
+  return { pools, fetched, youngestMin: youngestMin(pools, now) };
+}
+function youngestMin(pools, now) {
+  if (!pools?.size) return null;
+  const ages = [...pools.values()].map((p) => p.pairCreatedAt).filter(Boolean);
+  return ages.length ? Math.max(0, (now - Math.max(...ages)) / 60000) : null;
 }
 
 const cache = new Map();

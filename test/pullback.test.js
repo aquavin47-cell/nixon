@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks } from '../src/pullback.js';
-import { parseGeckoPools, worthWatching } from '../src/discovery.js';
+import { parseGeckoPools, worthWatching, discoverNewPools } from '../src/discovery.js';
 import { routeUpdate, extractCA, formatCaReport, pollingBackoffMs, describeError } from '../src/telegram.js';
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 const cfg = {};
@@ -52,6 +52,24 @@ const pools = parseGeckoPools({ data: [{ attributes: { address: 'PAIR', name: 'X
 ok(pools[0].mint === 'MINT' && worthWatching(pools[0], cfg), 'gecko pool segar');
 ok(!worthWatching({ ageDays: 3, mcUsd: 50000 }, cfg), 'pool tua dibuang');
 ok(!worthWatching({ ageDays: 7/24, mcUsd: 50000 }, cfg) && worthWatching({ ageDays: 5/24, mcUsd: 50000 }, cfg), 'watchlist maks 6 jam');
+// new_pools: hanya dex pumpswap, dedupe antar halaman, termuda tercatat
+const npNow = Date.parse('2026-12-09T13:30:00Z');
+const npPool = (mint, dex, ageMin) => ({ attributes: { address: 'P'+mint, name: mint+' / SOL', fdv_usd: '60000', base_token_price_usd: '0.001', pool_created_at: new Date(npNow - ageMin*60000).toISOString(), volume_usd: { h24: '5000' } }, relationships: { base_token: { data: { id: 'solana_'+mint } }, dex: { data: { id: dex } } } });
+const npPages = {
+  1: { data: [npPool('BondA', 'pump-fun', 1), npPool('MigA', 'pumpswap', 2), npPool('MetA', 'meteora-dbc', 1)] },
+  2: { data: [npPool('MigA', 'pumpswap', 2), npPool('MigB', 'pumpswap', 9)] },
+};
+const npState = {};
+const np = await discoverNewPools({ state: npState, cfg: { pullback_new_pools_pages: 2, pullback_new_pools_delay_ms: 0, pullback_new_pools_cache_ms: 0 }, fetchJson: async (u) => npPages[Number(u.match(/page=(\d)/)[1])], sleepFn: async () => {}, now: npNow });
+ok(np.pools.size === 2 && np.pools.has('MigA') && np.pools.has('MigB') && np.youngestMin === 2, 'new_pools filter pumpswap + dedupe + termuda');
+ok(np.pools.get('MigA').venue === 'pumpswap' && np.pools.get('MigA').priceUsd === 0.001, 'new_pools venue+harga untuk watchlist');
+// 429: backoff tercatat, poll berikut dalam jendela backoff tidak fetch
+const err429 = new Error('429 x'); err429.status = 429; err429.retryAfterSec = 45;
+const st429 = {}; let calls429 = 0;
+const r429 = await discoverNewPools({ state: st429, cfg: { pullback_new_pools_pages: 3, pullback_new_pools_cache_ms: 0 }, fetchJson: async () => { calls429++; throw err429; }, sleepFn: async () => {}, now: npNow });
+ok(calls429 === 1 && st429.newPools.nextAllowedAt === npNow + 45000, '429 berhenti + backoff retry_after');
+const rBack = await discoverNewPools({ state: st429, cfg: { pullback_new_pools_cache_ms: 0 }, fetchJson: async () => { calls429++; return { data: [] }; }, sleepFn: async () => {}, now: npNow + 10000 });
+ok(rBack.backoff === true && calls429 === 1, 'dalam backoff tidak fetch');
 // telegram routing + CA
 ok(extractCA('/cek ' + 'A'.repeat(40)) === 'A'.repeat(40), 'extract CA');
 ok(routeUpdate({ message: { chat: { id: 1 }, text: '/status' } }, 1).type === 'status', 'route status');

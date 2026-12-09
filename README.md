@@ -13,8 +13,14 @@ Spesifikasi terpilih anti-overfit dari backtest 153 token (sel dipilih dari
 data latih saja; expectancy semua +11,38%, uji +8,26%, WR 56%, n=25 —
 caveat survivorship, bukan ekspektasi live):
 
-1. Discovery: DexScreener profiles/boosts + GeckoTerminal pools `pumpswap`
-   (rotasi 2 halaman/siklus, jeda + cache anti-429). Watchlist persisten
+1. Discovery tiga sumber digabung + dedupe mint: GeckoTerminal
+   `new_pools` terfilter dex `pumpswap` (3 halaman, polling tiap 90 detik
+   di antara siklus candle + tiap siklus; 429 = backoff eksponensial/
+   `retry_after`, state di `pullback-state.json`) agar token migrasi
+   dipantau sejak menit pertama, DexScreener profiles/boosts, dan
+   GeckoTerminal pools `pumpswap` (rotasi 2 halaman/siklus, jeda + cache
+   anti-429). Log discovery menyebut sumber + umur token termuda.
+   Watchlist persisten
    token PumpSwap umur ≤6 jam (dihitung dari waktu buat pair, bukan
    terakhir terlihat), maks 120 termuda.
 2. Loop cepat sejajar batas candle 5 menit (+20 detik) agar entry segera

@@ -22,6 +22,9 @@
   "pullback_signal_max_age_min": 7,
   "pullback_cycle_offset_sec": 20,
   "pullback_exit_watch_sec": 45,
+  "pullback_new_pools_pages": 3,
+  "pullback_new_pools_poll_sec": 90,
+  "pullback_new_pools_delay_ms": 1500,
   "pullback_gecko_pages_per_cycle": 2,
   "pullback_gecko_max_page": 10,
   "pullback_gecko_delay_ms": 4000
