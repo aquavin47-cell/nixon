@@ -1,6 +1,8 @@
-# nixon — pullback pasca-migrasi (satu play)
+# nixon — pullback pasca-migrasi + cooldown swing (dua play paper terpisah)
 
-Bot paper-forward satu play saja. Play Kureen (dip ebook) dan Akashi Zone
+Bot paper-forward dua play terpisah (kas, statistik, journal, label
+Telegram, file data sendiri-sendiri): pullback pasca-migrasi dan
+cooldown swing. Play Kureen (dip ebook) dan Akashi Zone
 dihapus total 2026-12-09 atas perintah user; file modul lama tinggal stub
 kosong karena snapshot push tidak bisa menghapus file, dan tidak diimpor
 maupun dijalankan. Data lama di `data/` (positions/candidates/akashi-*)
@@ -79,6 +81,41 @@ caveat survivorship, bukan ekspektasi live):
    `entryMcUsd × (ath/entryPrice)` dicatat di log entry+exit; statistik
    band ATH MC ≤$200K vs >$200K tampil di Mini App.
 
+## Play ke-2: cooldown swing (terpisah)
+
+Dari artikel KITAB DEGEN V2026 (cooldown 50-70% + komunitas hidup),
+diuji 2026-12-10 di 35 token candle 1h: sel terpilih train n=8
+exp +22,87%, test n=5 exp +15,0%, semua n=13 exp +19,84% — kandidat,
+BUKAN bukti edge (n kecil, survivorship berat, holder diproksi
+volume). Paper-forward terpisah tanpa mengganggu pullback:
+
+1. Aturan persis sel uji (`cooldown_*` di config, jangan diubah
+   tanpa keputusan user): candle 1h, umur pool >=24 jam saat sinyal,
+   ATH = high tertinggi sebelum candle sinyal dan ATH itu >=12 jam
+   sebelum sinyal, close -50..-70% dari ATH, sideways 24 jam
+   (range high/low <=100%), volume 24 jam >=$20K, entry segera
+   sesudah close (proksi open candle berikut), TP +100%, SL -40%,
+   time-stop 120 jam, fee 0,5%/sisi, size 0,1 SOL, maks 3 posisi,
+   kas paper sendiri 1 SOL, 1 trade per episode ATH.
+2. Scan berkala hemat API: sejajar batas jam +3 menit (scan pertama
+   1 menit sesudah start), discovery rotasi 2 halaman/scan
+   selang-seling dex pumpswap/raydium/meteora halaman 1-5 urut
+   volume 24j, prefilter umur 1-60 hari + volume pool >=$20K,
+   watchlist persisten maks 40, cek candle 1h maks 40/scan lewat
+   gerbang Gecko yang sama (prioritas di bawah candle pullback,
+   cache per batas jam). Monitor exit tiap 15 menit satu batch
+   DexScreener. Sinyal hanya candle tutup terakhir, umur close
+   maks 65 menit; sinyal lampau tidak dikejar.
+3. Journal tesis otomatis: sebelum entry dibukukan, tesis 4 syarat
+   (apa/kenapa/pembatal/kapan cut) ditulis ke
+   `data/cooldown-journal.jsonl`; exit menambah baris outcome +
+   penilaian. Guard harga entry/exit yang sama dengan pullback.
+4. Antarmuka: label Telegram `[nixon-cooldown]`, seksi cooldown
+   terpisah di status/posisi Telegram dan Mini App.
+   Data: `data/cooldown-watch.json`, `data/cooldown-positions.json`,
+   `data/cooldown-trades.jsonl`, `data/cooldown-state.json`,
+   `data/cooldown-journal.jsonl`.
+
 ## Guard kewarasan data + repair paper
 
 Insiden 2026-12-10 trade #4 Snowball: sinyal candle sah, tapi quote
@@ -110,13 +147,15 @@ berubah):
 
 ## Antarmuka
 
-- Telegram label `[nixon-pullback]` (sinyal/entry/exit), menu cek CA
-  (keadaan episode), status, posisi paper. Hanya chat ID di `.env`.
+- Telegram label `[nixon-pullback]` dan `[nixon-cooldown]`
+  (sinyal/entry/exit tiap play), menu cek CA (keadaan episode
+  pullback), status + posisi paper kedua play. Hanya chat ID di `.env`.
   Polling `getUpdates` gagal: log menampilkan sebab jaringan (mis.
   `fetch failed (ECONNRESET)`) + nomor kegagalan beruntun, backoff
   eksponensial 5→60 detik (409: 30 detik, 429: ikut `retry_after`),
   dan baris "polling pulih" saat sukses lagi.
-- Mini App port 8788: ekuitas, statistik, posisi, riwayat, validasi >1,2.
+- Mini App port 8788: ekuitas, statistik, posisi, riwayat kedua play
+  (seksi cooldown terpisah + journal tesis), validasi >1,2 pullback.
 - Data: `data/pullback-watch.json`, `data/pullback-positions.json`,
   `data/pullback-trades.jsonl`, `data/pullback-state.json`.
 
@@ -124,7 +163,8 @@ berubah):
 
 ```
 npm test
-node src/index.js --once    # smoke satu siklus, dry print
+node src/index.js --once    # smoke satu siklus pullback, dry print
+node src/index.js --cooldown-once  # smoke satu scan cooldown, dry print
 node src/index.js --check <CA>
 pm2 restart nixon           # di VPS sesudah git pull
 ```

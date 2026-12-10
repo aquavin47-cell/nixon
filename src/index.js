@@ -5,6 +5,8 @@
 // Sinyal: ATH episode pertama beku saat pullback >=25%, close 5m di zona
 // -40..-60% ATH beku + rasio up/down-volume sejak pullback >0,5 (config).
 // TP +40%, SL -25%, time-stop 12 jam, size 0,1 SOL, maks 3, kas 1 SOL.
+// Play ke-2 cooldown swing (src/cooldown.js) jalan terpisah: kas,
+// statistik, journal, data cooldown-*, label [nixon-cooldown].
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +17,7 @@ import {
   entryCostSol, pullbackTriggers, evaluatePullbackExit, applyPullbackExit,
   pullbackEquitySol, pullbackStats, validateEntryQuote, validateExitQuote,
 } from './pullback.js';
+import { createCooldownRunner } from './cooldown.js';
 import { startMiniApp } from './miniapp.js';
 import { startTelegramBot, fmtUsd } from './telegram.js';
 
@@ -34,7 +37,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const loadJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
 const saveJson = (f, d) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(d, null, 1)); };
 
-const state = { status: 'mulai', lastRunAt: null, updatedAt: null, watched: 0, admitted: 0, provisional: 0, pendingRefresh: 0, universeLabel: universeLabel(cfg), youngestWatchedMin: null, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, funnel: null, lastCycle: null, paper: null };
+const state = { cooldown: null, status: 'mulai', lastRunAt: null, updatedAt: null, watched: 0, admitted: 0, provisional: 0, pendingRefresh: 0, universeLabel: universeLabel(cfg), youngestWatchedMin: null, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, funnel: null, lastCycle: null, paper: null };
 const book = loadJson(POSITIONS_FILE, null) || { cashSol: cfg.pullback_capital_sol ?? 1, positions: [], nextId: 1 };
 const pstate = loadJson(STATE_FILE, { nextGeckoPage: 1, episodes: {}, coverage: {} });
 pstate.episodes ||= {};
@@ -56,6 +59,7 @@ function refreshPaper() {
     stats: pullbackStats(trades), history: trades.slice(-20).reverse(),
   };
   state.updatedAt = Date.now();
+  syncCooldown();
 }
 // Funnel fase watchlist dari coverage tersimpan — dihitung ulang tiap
 // watchlist berubah (siklus candle DAN polling new_pools antar-siklus)
@@ -178,6 +182,14 @@ async function enrich(mints) {
   }
   return out;
 }
+
+// Play ke-2 cooldown: runner terpisah (kas/statistik/journal/data
+// cooldown-* sendiri). Berbagi gerbang Gecko + batch DexScreener +
+// Telegram yang sama, label [nixon-cooldown].
+const cooldown = createCooldownRunner({
+  cfg, root: ROOT, notify, fetchTokensBatch, geckoJson, fmtUsd,
+});
+function syncCooldown() { try { state.cooldown = cooldown.getState(); } catch (e) { console.log(`[nixon-cooldown] state gagal: ${e.message}`); } state.updatedAt = Date.now(); }
 
 // Watchlist persisten universe TERFILTER (cap 60, admission MC>=$20K
 // pada umur >=10 menit dari MC refresh, provisional <10 menit; lihat
@@ -483,6 +495,11 @@ if (CHECK_CA) {
   console.log(r ? `[nixon-pullback] cek CA ${r.token.name} (${r.token.symbol}) fase ${r.episode.phase} depth ${r.episode.depthPct?.toFixed(1) ?? '?'}% rasio ${r.episode.ratio?.toFixed(2) ?? '?'}` : '[nixon-pullback] cek CA: token tidak ditemukan');
   process.exit(r ? 0 : 1);
 }
+if (process.argv.includes('--cooldown-once')) {
+  const r = await cooldown.scanOnce();
+  console.log(`[nixon-cooldown] smoke selesai: dipantau ${r.watched}, dicek ${r.checked}, sinyal ${r.signals} (dry print)`);
+  process.exit(0);
+}
 if (ONCE) {
   const r = await runOnce();
   console.log(`[nixon-pullback] smoke selesai: dipantau ${r.watched}, dicek ${r.checked}, sinyal ${r.signals} (dry print)`);
@@ -528,5 +545,45 @@ async function newPoolsLoop() {
     }
   } catch (e) { console.log(`[nixon-pullback] new_pools error: ${e.stack || e.message}`); }
   setTimeout(newPoolsLoop, newPoolsPollSec * 1000);
+// Play ke-2 cooldown: scan candle 1h sejajar batas jam + offset
+// (default +3 menit agar candle tutup terbit), discovery rotasi
+// hemat API di dalam scan. Monitor exit posisi cooldown tiap
+// cooldown_exit_watch_min (default 15 menit, hold berhari-hari).
+console.log(`[nixon-cooldown] mulai: play cooldown swing terpisah, candle 1h umur>=${cfg.cooldown_min_age_hours}j, ATH>=${cfg.cooldown_ath_min_age_hours}j sebelum sinyal, close -${cfg.cooldown_depth_min_pct}..-${cfg.cooldown_depth_max_pct}% ATH, sideways ${cfg.cooldown_sideways_hours}j range<=${cfg.cooldown_sideways_range_max_pct}%, vol24>=$${cfg.cooldown_vol24_min_usd}, TP +${cfg.cooldown_tp_pct}%, SL -${cfg.cooldown_sl_pct}%, time-stop ${cfg.cooldown_time_stop_hours} jam, size ${cfg.cooldown_size_sol} SOL maks ${cfg.cooldown_max_positions}, kas ${cooldown.book.cashSol.toFixed(4)} SOL, posisi terbuka ${cooldown.book.positions.length}`);
+syncCooldown();
+async function cooldownScanLoop() {
+  await cooldown.scanOnce().catch((e) => console.log(`[nixon-cooldown] scan error: ${e.stack || e.message}`));
+  syncCooldown();
+  const offsetMs = (cfg.cooldown_scan_offset_min ?? 3) * 60000;
+  const next = Math.ceil((Date.now() - offsetMs) / 3600000) * 3600000 + offsetMs;
+  setTimeout(cooldownScanLoop, Math.max(60000, next - Date.now()));
+}
+setTimeout(cooldownScanLoop, 60000); // scan pertama 1 menit sesudah start
+async function cooldownExitLoop() {
+  await cooldown.monitorPositions().catch((e) => console.log(`[nixon-cooldown] monitor error: ${e.stack || e.message}`));
+  syncCooldown();
+  setTimeout(cooldownExitLoop, (cfg.cooldown_exit_watch_min ?? 15) * 60000);
+}
+setTimeout(cooldownExitLoop, (cfg.cooldown_exit_watch_min ?? 15) * 60000);
 }
 setTimeout(newPoolsLoop, newPoolsPollSec * 1000);
+// Play ke-2 cooldown: scan candle 1h sejajar batas jam + offset
+// (default +3 menit agar candle tutup terbit), discovery rotasi
+// hemat API di dalam scan. Monitor exit posisi cooldown tiap
+// cooldown_exit_watch_min (default 15 menit, hold berhari-hari).
+console.log(`[nixon-cooldown] mulai: play cooldown swing terpisah, candle 1h umur>=${cfg.cooldown_min_age_hours}j, ATH>=${cfg.cooldown_ath_min_age_hours}j sebelum sinyal, close -${cfg.cooldown_depth_min_pct}..-${cfg.cooldown_depth_max_pct}% ATH, sideways ${cfg.cooldown_sideways_hours}j range<=${cfg.cooldown_sideways_range_max_pct}%, vol24>=$${cfg.cooldown_vol24_min_usd}, TP +${cfg.cooldown_tp_pct}%, SL -${cfg.cooldown_sl_pct}%, time-stop ${cfg.cooldown_time_stop_hours} jam, size ${cfg.cooldown_size_sol} SOL maks ${cfg.cooldown_max_positions}, kas ${cooldown.book.cashSol.toFixed(4)} SOL, posisi terbuka ${cooldown.book.positions.length}`);
+syncCooldown();
+async function cooldownScanLoop() {
+  await cooldown.scanOnce().catch((e) => console.log(`[nixon-cooldown] scan error: ${e.stack || e.message}`));
+  syncCooldown();
+  const offsetMs = (cfg.cooldown_scan_offset_min ?? 3) * 60000;
+  const next = Math.ceil((Date.now() - offsetMs) / 3600000) * 3600000 + offsetMs;
+  setTimeout(cooldownScanLoop, Math.max(60000, next - Date.now()));
+}
+setTimeout(cooldownScanLoop, 60000); // scan pertama 1 menit sesudah start
+async function cooldownExitLoop() {
+  await cooldown.monitorPositions().catch((e) => console.log(`[nixon-cooldown] monitor error: ${e.stack || e.message}`));
+  syncCooldown();
+  setTimeout(cooldownExitLoop, (cfg.cooldown_exit_watch_min ?? 15) * 60000);
+}
+setTimeout(cooldownExitLoop, (cfg.cooldown_exit_watch_min ?? 15) * 60000);

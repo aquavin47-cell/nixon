@@ -68,6 +68,17 @@ export function helpText() {
     '📈 <b>Posisi paper</b> — posisi terbuka + PnL berjalan.', '',
     '<i>Paper trading saja, bukan sinyal beli.</i>'].join('\n');
 }
+export function cooldownStatusLines(cd) {
+  if (!cd) return [];
+  const cs = cd.stats || {};
+  return ['', '🧊 <b>Paper cooldown (play ke-2, terpisah)</b>',
+    `Ekuitas: <b>${cd.equitySol != null ? cd.equitySol.toFixed(4) : '?'} SOL</b> · kas ${cd.cashSol != null ? cd.cashSol.toFixed(4) : '?'} SOL`,
+    `Posisi terbuka: <b>${cd.positions?.length ?? 0}</b> · tutup ${cs.closed ?? 0}` +
+      (cs.winRatePct != null ? ` · WR ${cs.winRatePct.toFixed(0)}%` : '') +
+      (cs.expectancyPct != null ? ` · expectancy ${cs.expectancyPct >= 0 ? '+' : ''}${cs.expectancyPct.toFixed(2)}%/trade` : ''),
+    `Dipantau: <b>${cd.watched ?? 0}</b> token cooldown` +
+      (cd.lastScan ? ` · scan terakhir dicek ${cd.lastScan.checked ?? 0}, sinyal ${cd.lastScan.signals ?? 0}` : ' · belum scan')];
+}
 export function statusText(s) {
   const p = s.paper || {};
   return ['📊 <b>Status nixon-pullback</b>', '',
@@ -79,12 +90,27 @@ export function statusText(s) {
     `Posisi terbuka: <b>${p.positions?.length ?? 0}</b> · tutup ${p.stats?.closed ?? 0}` +
       (p.stats?.winRatePct != null ? ` · WR ${p.stats.winRatePct.toFixed(0)}%` : '') +
       (p.stats?.expectancyPct != null ? ` · expectancy ${p.stats.expectancyPct >= 0 ? '+' : ''}${p.stats.expectancyPct.toFixed(2)}%/trade` : ''),
+    ...cooldownStatusLines(s.cooldown),
   ].join('\n');
 }
-export function positionsText(paper) {
+export function cooldownPositionsLines(cd) {
+  if (!cd) return [];
+  const lines = ['', '🧊 <b>Posisi paper cooldown</b>',
+    `Ekuitas <b>${cd.equitySol != null ? cd.equitySol.toFixed(4) : '?'} SOL</b> · kas ${cd.cashSol != null ? cd.cashSol.toFixed(4) : '?'} SOL`, ''];
+  if (!cd.positions?.length) { lines.push('Tidak ada posisi cooldown terbuka.'); return lines; }
+  for (const p of cd.positions) {
+    const pnl = p.lastPrice && p.entryPrice ? (p.lastPrice / p.entryPrice - 1) * 100 : null;
+    lines.push(`${pnl != null && pnl < 0 ? '🔴' : '🟢'} <b>${escHtml(p.name)} (${escHtml(p.symbol)})</b>`,
+      `Entry MC ${fmtUsd(p.entryMcUsd)} → kini ${fmtUsd(p.lastMcUsd)} · size ${p.sizeSol} SOL · PnL <b>${pnl == null ? '?' : (pnl >= 0 ? '+' : '') + pnl.toFixed(1) + '%'}</b>`,
+      `Cooldown -${p.signal?.depthPct?.toFixed(0) ?? '?'}% ATH · range ${p.signal?.rangePct?.toFixed(0) ?? '?'}% · TP ${fmtUsd(p.triggers?.tpMcUsd)} · SL ${fmtUsd(p.triggers?.slMcUsd)}`,
+      `<code>${escHtml(p.mint)}</code>`, '');
+  }
+  return lines;
+}
+export function positionsText(paper, cooldown = null) {
   const lines = ['📈 <b>Posisi paper pullback</b>', '',
     `Ekuitas <b>${paper?.equitySol != null ? paper.equitySol.toFixed(4) : '?'} SOL</b> · kas ${paper?.cashSol != null ? paper.cashSol.toFixed(4) : '?'} SOL`, ''];
-  if (!paper?.positions?.length) { lines.push('Tidak ada posisi terbuka. Sinyal berikutnya dibuka otomatis.'); return lines.join('\n'); }
+  if (!paper?.positions?.length) { lines.push('Tidak ada posisi terbuka. Sinyal berikutnya dibuka otomatis.'); lines.push(...cooldownPositionsLines(cooldown)); return lines.join('\n').trim(); }
   for (const p of paper.positions) {
     const pnl = p.lastPrice && p.entryPrice ? (p.lastPrice / p.entryPrice - 1) * 100 : null;
     lines.push(`${pnl != null && pnl < 0 ? '🔴' : '🟢'} <b>${escHtml(p.name)} (${escHtml(p.symbol)})</b>`,
@@ -92,6 +118,7 @@ export function positionsText(paper) {
       `Zona -${p.signal?.depthPct?.toFixed(0) ?? '?'}% ATH · rasio ${p.signal?.ratioInfinite ? '∞' : p.signal?.ratio?.toFixed(2) ?? '?'}${p.signal?.ratioGtRecord ? ' (>1,2)' : ''} · TP ${fmtUsd(p.triggers?.tpMcUsd)} · SL ${fmtUsd(p.triggers?.slMcUsd)}`,
       `<code>${escHtml(p.mint)}</code>`, '');
   }
+  lines.push(...cooldownPositionsLines(cooldown));
   return lines.join('\n').trim();
 }
 const PHASE_LABEL = {
@@ -144,7 +171,7 @@ export function startTelegramBot({ token, chatId, offsetFile, handlers, log = co
       case 'menu': return send(menuText(), MAIN_KEYBOARD);
       case 'help': return send(helpText());
       case 'status': return send(statusText(handlers.getStatus()));
-      case 'positions': return send(positionsText(handlers.getPaper()));
+      case 'positions': return send(positionsText(handlers.getPaper(), handlers.getStatus()?.cooldown));
       case 'ask_ca': return send('🔎 <b>Cek CA</b>\n\nKirim contract address token Solana.\nContoh: <code>/cek 7xKz...pump</code>');
       case 'bad_ca': return send('⚠️ Format CA tidak valid (32–44 karakter base58).');
       case 'check_ca': {
