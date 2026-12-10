@@ -62,6 +62,7 @@ export function renderBody(state = {}) {
     : t.event === 'entry'
     ? `<tr><td><span class="ev entry">ENTRY</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">${t.sizeSol} SOL · MC ${fmtUsd(t.mcUsd)} · ATH MC ±${fmtUsd(t.athMcUsd)} · zona -${num(t.depthPct, 0)}% · rasio ${t.ratioInfinite ? '∞' : num(t.ratio)}${t.ratioGtRecord ? ' (>1,2)' : ''}</span></td><td class="time">${esc(wibTime(new Date(t.at)))}</td></tr>`
     : `<tr><td><span class="ev exit">EXIT</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">${esc(t.reason)} · ATH MC ±${fmtUsd(t.athMcUsd)}</span></td><td style="text-align:right"><span class="${cls(t.pnlSol)}"><b>${signed(t.pnlSol, 4)} SOL</b></span><br><span class="sub ${cls(t.pnlPct)}">${signed(t.pnlPct, 1, '%')}</span><br><span class="time">${esc(wibTime(new Date(t.at)))}</span></td></tr>`).join('');
+  const empty = (t) => `<div class="empty">${t}</div>`;
   // Play ke-2 cooldown: kas/statistik/posisi/journal sendiri.
   const cd = state.cooldown || null;
   const cdSection = !cd ? '' : (() => {
@@ -98,7 +99,6 @@ ${chist ? `<section class="card" style="padding:4px 14px"><table>${chist}</table
 <h2 class="sec">Journal tesis cooldown</h2>
 ${cjournal ? `<section class="card" style="padding:4px 14px"><table>${cjournal}</table></section>` : empty('Belum ada tesis cooldown. Tesis ditulis otomatis sebelum entry.')}`;
   })();
-  const empty = (t) => `<div class="empty">${t}</div>`;
   return `<header><div class="logo">N</div><div><h1>nixon-pullback</h1><div class="sub">Pullback pasca-migrasi · siklus ${state.lastRunAt ? esc(wibTime(new Date(state.lastRunAt))) : 'belum jalan'}${state.updatedAt ? ` · data ${esc(wibTime(new Date(state.updatedAt)))}` : ''}</div></div>
 <span class="live">${esc(state.status || 'live')}</span></header>
 ${grid}
@@ -135,16 +135,20 @@ export function startMiniApp({ port, getState }) {
   const server = http.createServer((req, res) => { try {
     const state = getState();
     const url = (req.url || '/').split('?')[0];
-    if (url === '/api/state') { res.writeHead(200, { 'content-type': 'application/json', ...NO_STORE }); res.end(JSON.stringify(state)); return; }
-    if (url === '/fragment') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...NO_STORE }); res.end(renderBody(state)); return; }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...NO_STORE });
-    res.end(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    // Render DULU sebelum header: render yang throw sesudah writeHead
+    // membuat catch ikut writeHead (ERR_HTTP_HEADERS_SENT) dan response
+    // tidak pernah diakhiri -> curl/Mini App kosong menggantung.
+    if (url === '/api/state') { const body = JSON.stringify(state); res.writeHead(200, { 'content-type': 'application/json', ...NO_STORE }); res.end(body); return; }
+    if (url === '/fragment') { const body = renderBody(state); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...NO_STORE }); res.end(body); return; }
+    const body = `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>nixon-pullback</title><style>${CSS}</style></head><body>
 <div id="app">${renderBody(state)}</div>
 <p class="note" id="conn">Diperbarui otomatis tiap 15 detik</p>
 ${POLL_SCRIPT}
-</body></html>`);
-  } catch (e) { console.log(`[nixon-pullback] miniapp error: ${e.stack || e.message}`); res.writeHead(500, { 'content-type': 'text/plain', ...NO_STORE }); res.end('miniapp error'); } });
+</body></html>`;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...NO_STORE });
+    res.end(body);
+  } catch (e) { console.log(`[nixon-pullback] miniapp error: ${e.stack || e.message}`); if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain', ...NO_STORE }); if (!res.writableEnded) res.end('miniapp error'); } });
   server.on('error', (e) => console.log(`[nixon-pullback] miniapp gagal: ${e.message}`));
   server.listen(port, () => console.log(`[nixon-pullback] miniapp listening on :${port}`));
   return server;

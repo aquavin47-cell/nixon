@@ -45,6 +45,15 @@ try {
   ok(fragHtml.includes('>58<') && fragHtml.includes('>46<') && fragHtml.includes('admitted 40'), 'fragment: watchlist+belum_dicek+admitted terbaru');
   ok(fragHtml.includes('0.8995 SOL') && fragHtml.includes('Posisi paper (1 terbuka)'), 'fragment: kas+posisi terbaru');
 
+  // Regresi: state cooldown kosong tidak boleh throw saat render
+  // (empty dipakai seksi cooldown; dulu TDZ -> header terkirim, body kosong).
+  state.cooldown = { cashSol: 1, equitySol: 1, watched: 2, positions: [], history: [], journal: [], stats: { closed: 0, totalPnlSol: 0 }, lastScan: { checked: 2, signals: 0 } };
+  for (const path of ['/', '/fragment']) {
+    const r = await fetch(base + path);
+    const t = await r.text();
+    ok(r.status === 200 && t.length > 500 && t.includes('Play ke-2 cooldown') && t.includes('Tidak ada posisi cooldown'), `${path} dengan cooldown: body keluar`);
+  }
+
   const api = await fetch(base + '/api/state');
   const apiState = await api.json();
   ok(api.headers.get('cache-control')?.includes('no-store') && apiState.watched === 58 && apiState.universeLabel.includes('terfilter') && apiState.funnel.waiting === 5, '/api/state live + no-store');
