@@ -35,5 +35,8 @@
   "pullback_gecko_backoff_base_ms": 30000,
   "pullback_new_pools_lookback_min": 120,
   "pullback_check_min_age_min": 10,
-  "pullback_check_priority_max_age_min": 120
+  "pullback_check_priority_max_age_min": 120,
+  "pullback_entry_min_mc_usd": 1000,
+  "pullback_entry_price_tolerance_mult": 2,
+  "pullback_exit_max_jump_mult": 10
 }

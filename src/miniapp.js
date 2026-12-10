@@ -56,7 +56,9 @@ export function renderBody(state = {}) {
       <span>TP +40% <b>${fmtUsd(p.triggers?.tpMcUsd)}</b></span><span>SL -25% <b>${fmtUsd(p.triggers?.slMcUsd)}</b></span></div>
       <p class="ca">${esc(p.mint)}</p></section>`;
   }).join('');
-  const hist = (paper.history || []).filter((t) => t?.name).map((t) => t.event === 'entry'
+  const hist = (paper.history || []).filter((t) => t?.name).map((t) => t.event === 'correction'
+    ? `<tr><td><span class="ev exit">KOREKSI</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">trade #${esc(t.invalidatesPositionId)} diinvalidasi: ${esc(t.reason)} · dikeluarkan dari statistik</span></td><td style="text-align:right"><span class="${cls(t.cashAdjustmentSol)}"><b>${signed(t.cashAdjustmentSol, 4)} SOL</b></span><br><span class="time">${esc(wibTime(new Date(t.at)))}</span></td></tr>`
+    : t.event === 'entry'
     ? `<tr><td><span class="ev entry">ENTRY</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">${t.sizeSol} SOL · MC ${fmtUsd(t.mcUsd)} · ATH MC ±${fmtUsd(t.athMcUsd)} · zona -${num(t.depthPct, 0)}% · rasio ${t.ratioInfinite ? '∞' : num(t.ratio)}${t.ratioGtRecord ? ' (>1,2)' : ''}</span></td><td class="time">${esc(wibTime(new Date(t.at)))}</td></tr>`
     : `<tr><td><span class="ev exit">EXIT</span></td><td><b>${esc(t.name)}</b> <span class="sym">${esc(t.symbol)}</span><br><span class="sub">${esc(t.reason)} · ATH MC ±${fmtUsd(t.athMcUsd)}</span></td><td style="text-align:right"><span class="${cls(t.pnlSol)}"><b>${signed(t.pnlSol, 4)} SOL</b></span><br><span class="sub ${cls(t.pnlPct)}">${signed(t.pnlPct, 1, '%')}</span><br><span class="time">${esc(wibTime(new Date(t.at)))}</span></td></tr>`).join('');
   const empty = (t) => `<div class="empty">${t}</div>`;

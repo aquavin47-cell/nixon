@@ -206,6 +206,69 @@ export async function fetchCandles5m(pairAddress, cfg = {}, deps = {}) {
   return (await fetchCandles5mResult(pairAddress, cfg, deps)).candles;
 }
 
+// --- Guard kewarasan data (BUKAN parameter strategi) ---
+// Insiden 2026-12-10 trade #4 Snowball: sinyal candle sah (kedalaman
+// -50,5%, rasio 0,92), tapi quote live DexScreener saat entry rusak
+// skala: price 1,498e-10, mcUsd $0,15, padahal close candle sinyal
+// ~9,8e-5 (MC tersirat ~$97,8K dari athMc $197,6K x (1-50,5%)).
+// Harga live menyimpang ~650.000x dari close sinyal; exit 5 menit
+// kemudian di harga skala normal 1,53e-4 terbaca PnL +101.424 SOL.
+// Sebab: entry memakai live?.priceUsd tanpa validasi apa pun terhadap
+// candle yang melahirkan sinyal, dan pair live tidak dicocokkan ke
+// pairAddress pool candle (parsePairs memilih pumpswap+likuiditas
+// terbesar dari semua pair mint itu — pool lain/glitch skala lolos).
+// Guard entry: tolak quote yang tidak konsisten; sinyal dilewati,
+// bukan di-entry dengan harga karangan.
+export function validateEntryQuote({ price, mcUsd, signal }, cfg = {}) {
+  const minMc = cfg.pullback_entry_min_mc_usd ?? 1000;
+  const tol = cfg.pullback_entry_price_tolerance_mult ?? 2;
+  if (!(price > 0) || !Number.isFinite(price)) return { ok: false, reason: 'harga_entry_tidak_valid' };
+  if (!(mcUsd > 0) || !Number.isFinite(mcUsd)) return { ok: false, reason: 'mc_entry_tidak_valid' };
+  if (mcUsd < minMc) return { ok: false, reason: 'mc_entry_terlalu_kecil', mcUsd, minMc };
+  const close = signal?.signalClose;
+  if (!(close > 0)) return { ok: false, reason: 'signal_close_tidak_valid' };
+  // Harga live sesaat sesudah close wajar bergerak, tapi tidak
+  // berlipat-lipat dalam <7 menit: di luar [close/tol, close*tol]
+  // berarti skala/desimal/pair salah, bukan gerakan pasar.
+  const priceRatio = price / close;
+  if (priceRatio > tol || priceRatio < 1 / tol) {
+    return { ok: false, reason: 'harga_entry_menyimpang_candle', priceRatio, signalClose: close };
+  }
+  // Konsistensi MC vs ATH: mcUsd harus ~ athMcUsd x (1-depth).
+  // athMcUsd aproksimasi dari mcUsd x (ath/price), jadi cek ini
+  // setara price vs signalClose — tetap dihitung eksplisit agar
+  // log penolakan menyebut angka MC yang diharapkan.
+  const athMcUsd = approxAthMcUsd(mcUsd, signal.ath, price);
+  const depthPct = signal.depthPct ?? (1 - close / signal.ath) * 100;
+  const expectedMcUsd = athMcUsd != null ? athMcUsd * (1 - depthPct / 100) : null;
+  if (expectedMcUsd > 0) {
+    const mcRatio = mcUsd / expectedMcUsd;
+    if (mcRatio > tol || mcRatio < 1 / tol) {
+      return { ok: false, reason: 'mc_entry_tidak_konsisten_ath', mcRatio, expectedMcUsd, athMcUsd };
+    }
+  }
+  return { ok: true, priceRatio, expectedMcUsd, athMcUsd };
+}
+// Guard exit: lonjakan mustahil dalam satu cek exit-watch (45 dtk)
+// tidak langsung dibukukan. Quote mencurigakan ditahan satu putaran;
+// bila cek berikut mengonfirmasi harga sekelas (dalam 20%), exit
+// diterima di harga konfirmasi — moonshot asli hanya telat 45 dtk,
+// glitch sesaat tidak pernah menyentuh kas. Ambang 10x jauh di atas
+// overshoot TP teramati (+62%) dan bukan parameter strategi.
+export function validateExitQuote(pos, price, cfg = {}) {
+  const maxJump = cfg.pullback_exit_max_jump_mult ?? 10;
+  if (!(price > 0) || !Number.isFinite(price) || !(pos?.entryPrice > 0)) {
+    return { ok: false, reason: 'harga_exit_tidak_valid' };
+  }
+  const jump = price / pos.entryPrice;
+  if (jump <= maxJump) return { ok: true, jump };
+  const prev = pos.suspectExitPrice;
+  if (prev > 0 && Math.abs(price / prev - 1) <= 0.2) {
+    return { ok: true, jump, confirmedSuspect: true };
+  }
+  return { ok: false, reason: 'lonjakan_exit_mustahil', jump, suspectExitPrice: price };
+}
+
 // --- Paper pullback ---
 const fee = (cfg) => (cfg.pullback_fee_pct_per_side ?? 0.5) / 100;
 // MC saat ATH beku tidak tercatat historis; aproksimasi dari MC entry
@@ -280,8 +343,18 @@ const bandStats = (rows) => ({
   expectancyPct: rows.length ? rows.reduce((s, t) => s + t.totalPnlPct, 0) / rows.length : null,
   totalPnlSol: rows.reduce((s, t) => s + t.totalPnlSol, 0),
 });
+// Trade yang diinvalidasi lewat event correction (repair paper,
+// mis. trade #4 Snowball harga entry rusak skala) dikeluarkan dari
+// statistik, tapi baris mentah entry/exit TIDAK dihapus dari
+// pullback-trades.jsonl — riwayat tetap bisa diaudit.
+export function invalidatedPositionIds(trades) {
+  return new Set(trades
+    .filter((t) => t.event === 'correction' && t.invalidatesPositionId != null)
+    .map((t) => t.invalidatesPositionId));
+}
 export function pullbackStats(trades) {
-  const closed = trades.filter((t) => t.event === 'exit' && t.closed);
+  const invalid = invalidatedPositionIds(trades);
+  const closed = trades.filter((t) => t.event === 'exit' && t.closed && !invalid.has(t.positionId));
   const wins = closed.filter((t) => t.totalPnlSol > 0).length;
   const hi = closed.filter((t) => t.ratioGtRecord);
   return {
@@ -295,5 +368,34 @@ export function pullbackStats(trades) {
     athMcLe200k: bandStats(closed.filter((t) => t.athMcUsd != null && t.athMcUsd <= 200000)),
     athMcGt200k: bandStats(closed.filter((t) => t.athMcUsd != null && t.athMcUsd > 200000)),
     athMcUnknownClosed: closed.filter((t) => t.athMcUsd == null).length,
+    invalidatedClosed: trades.filter((t) => t.event === 'exit' && t.closed && invalid.has(t.positionId)).length,
+  };
+}
+
+// Rencana repair paper satu posisi: invalidasi trade rusak data
+// tanpa menghapus riwayat mentah. Kas dikembalikan persis seperti
+// trade itu tidak pernah terjadi: penyesuaian = -pnlSol exit
+// (proceeds - entryCost dibalik). Idempoten: posisi yang sudah
+// punya correction ditolak. Fungsi murni; penulisan file di
+// src/repair-paper.js (dry-run default, --apply untuk eksekusi).
+export function planInvalidation(trades, book, positionId, cfg = {}) {
+  const entry = trades.find((t) => t.event === 'entry' && t.positionId === positionId);
+  const exit = trades.find((t) => t.event === 'exit' && t.positionId === positionId && t.closed);
+  if (!entry) return { ok: false, reason: `entry posisi ${positionId} tidak ditemukan` };
+  if (invalidatedPositionIds(trades).has(positionId)) {
+    return { ok: false, reason: `posisi ${positionId} sudah diinvalidasi sebelumnya` };
+  }
+  const openPos = (book.positions || []).find((p) => p.id === positionId);
+  if (!exit && !openPos) return { ok: false, reason: `posisi ${positionId} tidak terbuka dan tidak ada exit` };
+  // Posisi masih terbuka: kembalikan entryCost, buang posisinya.
+  // Sudah exit: balik PnL-nya saja.
+  const cashAdjustmentSol = exit ? -exit.pnlSol : entryCostSol(openPos, cfg);
+  return {
+    ok: true, positionId, mint: entry.mint, name: entry.name, symbol: entry.symbol,
+    cashAdjustmentSol,
+    cashBeforeSol: book.cashSol,
+    cashAfterSol: book.cashSol + cashAdjustmentSol,
+    removeOpenPosition: !!openPos,
+    exitPnlSol: exit?.pnlSol ?? null,
   };
 }

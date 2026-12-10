@@ -79,6 +79,35 @@ caveat survivorship, bukan ekspektasi live):
    `entryMcUsd × (ath/entryPrice)` dicatat di log entry+exit; statistik
    band ATH MC ≤$200K vs >$200K tampil di Mini App.
 
+## Guard kewarasan data + repair paper
+
+Insiden 2026-12-10 trade #4 Snowball: sinyal candle sah, tapi quote
+live DexScreener saat entry rusak skala (price 1,498e-10, MC $0,15
+vs close sinyal ~9,8e-5 / MC tersirat ~$97,8K), exit di harga skala
+normal terbaca PnL +101.424 SOL. Sebab: harga live dipakai tanpa
+validasi terhadap candle sinyal dan pair live tidak dicocokkan ke
+pool candle. Perbaikan (operasional, parameter strategi tidak
+berubah):
+
+- Pair live DexScreener dicocokkan ke `pairAddress` pool candle
+  (entry) / pool posisi (exit); pair cocok selalu menang.
+- Guard entry (`validateEntryQuote`): tolak bila MC < $1.000
+  (`pullback_entry_min_mc_usd`), harga live menyimpang >2x dari
+  close candle sinyal (`pullback_entry_price_tolerance_mult`), atau
+  MC tidak konsisten `athMcUsd × (1-depth)` dalam toleransi sama.
+  Sinyal dilewati + notifikasi ENTRY DITOLAK, kas tidak disentuh.
+- Guard exit (`validateExitQuote`): lonjakan >10x harga entry
+  (`pullback_exit_max_jump_mult`) dalam satu cek ditahan satu
+  putaran exit-watch; diterima hanya bila cek berikut
+  mengonfirmasi harga sekelas (dalam 20%).
+- Repair trade rusak: `node src/repair-paper.js --position <id>
+  --reason "..."` dry-run; tambah `--apply` sesudah `pm2 stop
+  nixon`. Event `correction` di-append ke
+  `data/pullback-trades.jsonl` (riwayat mentah entry/exit tidak
+  dihapus), kas dibalik persis `-pnlSol` exit, statistik/Mini App
+  mengecualikan posisi terinvalidasi, backup file posisi dibuat,
+  dan repair kedua untuk posisi sama ditolak.
+
 ## Antarmuka
 
 - Telegram label `[nixon-pullback]` (sinyal/entry/exit), menu cek CA

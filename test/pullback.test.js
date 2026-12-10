@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks, fetchCandles5mResult } from '../src/pullback.js';
+import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks, fetchCandles5mResult, validateEntryQuote, validateExitQuote, planInvalidation } from '../src/pullback.js';
 import { createGeckoGate } from '../src/gecko.js';
 import { parseGeckoPools, worthWatching, discoverNewPools, admissionStatus, mergeWatchEntries, universeLabel } from '../src/discovery.js';
 import { routeUpdate, extractCA, formatCaReport, pollingBackoffMs, describeError } from '../src/telegram.js';
@@ -256,5 +256,47 @@ ok(describeError(netErr) === 'fetch failed (ECONNRESET)', 'sebab fetch failed ta
   covMany.DeadYoung = { phase: 'invalid', depthPct: 90, lastCandleCheckAt: nowA };
   r = mergeWatchEntries(many, [], acfg, nowA, covMany);
   ok(r.entries.length === 60 && r.entries.some((e) => e.mint === 'WaitOld') && !r.entries.some((e) => e.mint === 'DeadYoung'), 'cap 60: waiting dilindungi, terminal terbuang');
+}
+// --- guard kewarasan data (insiden Snowball 2026-12-10 trade #4) ---
+{
+  // Angka persis insiden: kedalaman -50,47%, athMc $197.556, close
+  // sinyal tersirat athMc*(1-depth)/supply; quote live rusak skala.
+  const ath = 0.0001974, depthPct = 50.47385526586604;
+  const signal = { ath, signalClose: ath * (1 - depthPct / 100), depthPct };
+  const bad = validateEntryQuote({ price: 1.498e-10, mcUsd: 0.15, signal }, cfg);
+  ok(!bad.ok && bad.reason === 'mc_entry_terlalu_kecil', 'Snowball: MC $0,15 ditolak');
+  // MC lolos lantai tapi harga menyimpang candle tetap ditolak.
+  const bad2 = validateEntryQuote({ price: 1.498e-10, mcUsd: 97842, signal }, cfg);
+  ok(!bad2.ok && bad2.reason === 'harga_entry_menyimpang_candle' && bad2.priceRatio < 1e-5, 'Snowball: harga menyimpang ~650.000x close ditolak');
+  // Quote waras sekelas close + MC konsisten athMc*(1-depth) lolos;
+  // gerakan live +30% sesudah close juga masih wajar.
+  ok(validateEntryQuote({ price: signal.signalClose, mcUsd: 97842, signal }, cfg).ok, 'entry waras lolos guard');
+  ok(validateEntryQuote({ price: signal.signalClose * 1.3, mcUsd: 97842 * 1.3, signal }, cfg).ok, 'entry bergerak +30% sesudah close lolos');
+  ok(!validateEntryQuote({ price: signal.signalClose * 3, mcUsd: 97842 * 3, signal }, cfg).ok, 'entry 3x close ditolak');
+  ok(!validateEntryQuote({ price: 0, mcUsd: 97842, signal }, cfg).ok, 'harga entry 0 ditolak');
+  // Exit: lonjakan 1.019.338x ditahan, konfirmasi sekelas diterima,
+  // TP overshoot normal (+62%) tidak disentuh guard.
+  const posSnow = { entryPrice: 1.498e-10 };
+  const hold = validateExitQuote(posSnow, 0.00015269688597572485, cfg);
+  ok(!hold.ok && hold.reason === 'lonjakan_exit_mustahil' && hold.jump > 1e6, 'exit lonjakan mustahil ditahan');
+  ok(validateExitQuote({ ...posSnow, suspectExitPrice: hold.suspectExitPrice }, 0.00015, cfg).confirmedSuspect, 'lonjakan terkonfirmasi cek kedua diterima');
+  ok(!validateExitQuote({ ...posSnow, suspectExitPrice: hold.suspectExitPrice }, 0.00005, cfg).ok, 'konfirmasi beda kelas tetap ditahan');
+  ok(validateExitQuote({ entryPrice: 100 }, 162, cfg).ok, 'overshoot TP +62% lolos guard exit');
+  // Repair: kas 101425,0698 -> 1,0037, statistik mengecualikan #4,
+  // idempoten, riwayat mentah tetap ada.
+  const tradesSnow = [
+    { event: 'entry', positionId: 3, mint: 'Q', name: 'QTC', symbol: 'QTC' },
+    { event: 'exit', positionId: 3, mint: 'Q', closed: true, pnlSol: -0.03198145436798436, totalPnlSol: -0.03198145436798436, totalPnlPct: -31.98, athMcUsd: 36487 },
+    { event: 'entry', positionId: 4, mint: 'AWKsu6bMNeh6fCcMvpSUag8ZV2foZ3eh5HmoefckLfTR', name: 'Snowball', symbol: 'Snowball' },
+    { event: 'exit', positionId: 4, mint: 'AWKsu6bMNeh6fCcMvpSUag8ZV2foZ3eh5HmoefckLfTR', closed: true, pnlSol: 101424.06608601217, totalPnlSol: 101424.06608601217, totalPnlPct: 101424066.09, athMcUsd: 197556 },
+  ];
+  const bookSnow = { cashSol: 101425.0698, positions: [], nextId: 5 };
+  const plan = planInvalidation(tradesSnow, bookSnow, 4, cfg);
+  ok(plan.ok && Math.abs(plan.cashAfterSol - 1.0037) < 0.0001, 'repair Snowball: kas kembali 1,0037');
+  const corrected = [...tradesSnow, { event: 'correction', invalidatesPositionId: 4, cashAdjustmentSol: plan.cashAdjustmentSol }];
+  const stSnow = pullbackStats(corrected);
+  ok(stSnow.closed === 1 && stSnow.invalidatedClosed === 1 && Math.abs(stSnow.totalPnlSol + 0.03198) < 0.0001, 'statistik mengecualikan trade invalid, mentah tetap');
+  ok(!planInvalidation(corrected, bookSnow, 4, cfg).ok, 'repair idempoten: invalidasi kedua ditolak');
+  ok(!planInvalidation(tradesSnow, bookSnow, 99, cfg).ok, 'repair posisi tak dikenal ditolak');
 }
 console.log(`pullback ${n} check PASS`);

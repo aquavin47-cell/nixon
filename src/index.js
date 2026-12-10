@@ -13,7 +13,7 @@ import { geckoFetchJson } from './gecko.js';
 import {
   analyzeEpisode, closedCandles, fetchCandles5m, fetchCandles5mResult, openPullbackPosition, selectCandleChecks,
   entryCostSol, pullbackTriggers, evaluatePullbackExit, applyPullbackExit,
-  pullbackEquitySol, pullbackStats,
+  pullbackEquitySol, pullbackStats, validateEntryQuote, validateExitQuote,
 } from './pullback.js';
 import { startMiniApp } from './miniapp.js';
 import { startTelegramBot, fmtUsd } from './telegram.js';
@@ -136,12 +136,19 @@ async function discoverMints({ cacheOnlyNewPools = false } = {}) {
 }
 
 // Batch pair DexScreener: venue, MC, harga, volume, umur pair.
-function parsePairs(pairs) {
+// expectedPairByMint: mint -> pairAddress pool candle/entry. Pair
+// yang cocok SELALU menang: insiden Snowball 2026-12-10, quote live
+// dari pair lain mint yang sama berskala rusak (price 1,5e-10, MC
+// $0,15) lolos karena skor pumpswap+likuiditas tidak mengenal pool
+// yang candle-nya melahirkan sinyal.
+function parsePairs(pairs, expectedPairByMint = null) {
   const best = new Map();
   for (const p of pairs || []) {
     const mint = p.baseToken?.address; if (!mint) continue;
-    // Utamakan pair PumpSwap (migrasi), lalu likuiditas terbesar.
-    const score = (p.dexId === 'pumpswap' ? 1e12 : 0) + (p.liquidity?.usd || 0);
+    const expected = expectedPairByMint?.get(mint);
+    // Utamakan pair yang diharapkan, lalu PumpSwap, lalu likuiditas.
+    const score = (expected && p.pairAddress === expected ? 1e18 : 0)
+      + (p.dexId === 'pumpswap' ? 1e12 : 0) + (p.liquidity?.usd || 0);
     if (!best.has(mint) || score > best.get(mint).score) best.set(mint, { p, score });
   }
   return [...best].map(([mint, { p }]) => ({
@@ -156,10 +163,10 @@ function parsePairs(pairs) {
   }));
 }
 // Satu panggilan DexScreener untuk maks 30 mint (exit-watch: maks 3 posisi).
-async function fetchTokensBatch(mints) {
+async function fetchTokensBatch(mints, expectedPairByMint = null) {
   const list = [...new Set(mints)].slice(0, 30);
   if (!list.length) return [];
-  return parsePairs(await getJson(`https://api.dexscreener.com/tokens/v1/solana/${list.join(',')}`));
+  return parsePairs(await getJson(`https://api.dexscreener.com/tokens/v1/solana/${list.join(',')}`), expectedPairByMint);
 }
 async function enrich(mints) {
   const list = [...mints];
@@ -202,7 +209,8 @@ function withBookLock(fn) {
 async function monitorPositions(byMint = new Map()) {
   const missing = book.positions.filter((p) => !byMint.has(p.mint)).map((p) => p.mint);
   if (missing.length) {
-    try { for (const t of await fetchTokensBatch(missing)) byMint.set(t.mint, t); }
+    const expected = new Map(book.positions.filter((p) => p.pairAddress).map((p) => [p.mint, p.pairAddress]));
+    try { for (const t of await fetchTokensBatch(missing, expected)) byMint.set(t.mint, t); }
     catch (e) { console.log(`[nixon-pullback] exit-watch batch gagal: ${e.message}`); }
   }
   const notices = await withBookLock(() => {
@@ -211,6 +219,22 @@ async function monitorPositions(byMint = new Map()) {
     for (const pos of [...book.positions]) {
       const t = byMint.get(pos.mint);
       if (!t?.priceUsd) continue;
+      // Guard lonjakan mustahil: quote >10x harga entry ditahan satu
+      // putaran exit-watch; hanya exit bila cek berikut mengonfirmasi
+      // harga sekelas. Glitch skala sesaat tidak menyentuh kas.
+      const guard = validateExitQuote(pos, t.priceUsd, cfg);
+      if (!guard.ok) {
+        if (pos.suspectExitPrice !== guard.suspectExitPrice) {
+          console.log(`[nixon-pullback] EXIT DITAHAN ${pos.name} (${pos.symbol}): ${guard.reason} harga ${t.priceUsd} = ${guard.jump?.toFixed(1)}x entry, menunggu konfirmasi cek berikut. CA: ${pos.mint}`);
+        }
+        pos.suspectExitPrice = guard.suspectExitPrice ?? pos.suspectExitPrice;
+        pos.suspectExitAt = now;
+        continue;
+      }
+      if (guard.confirmedSuspect) {
+        console.log(`[nixon-pullback] lonjakan ${pos.name} terkonfirmasi cek kedua (${guard.jump.toFixed(1)}x entry), exit diterima. CA: ${pos.mint}`);
+      }
+      delete pos.suspectExitPrice; delete pos.suspectExitAt;
       pos.lastPrice = t.priceUsd; pos.lastMcUsd = t.mcUsd; pos.lastSeenAt = now;
       const action = evaluatePullbackExit(pos, t.priceUsd, now, cfg);
       if (!action) continue;
@@ -337,9 +361,26 @@ async function runOnce() {
     // Harga/MC segar hanya saat sinyal (1 panggilan), karena cek candle
     // kini jalan sebelum discovery/enrich siklus ini.
     let live = null;
-    try { live = (await fetchTokensBatch([t.mint]))[0] || null; } catch { /* fallback di bawah */ }
+    const expectedPair = t.pairAddress ? new Map([[t.mint, t.pairAddress]]) : null;
+    try { live = (await fetchTokensBatch([t.mint], expectedPair))[0] || null; } catch { /* fallback di bawah */ }
     if (live) { byMint.set(t.mint, live); t.mcUsd = live.mcUsd ?? t.mcUsd; }
     const price = live?.priceUsd || ep.signalClose;
+    // Guard kewarasan entry (insiden Snowball): quote live wajib
+    // konsisten dengan candle sinyal — MC tidak mungil, harga tidak
+    // menyimpang berlipat dari signalClose, MC ~ athMc x (1-depth).
+    // Gagal = sinyal dilewati, TIDAK entry harga karangan.
+    const entryGuard = validateEntryQuote({ price, mcUsd: t.mcUsd, signal: ep }, cfg);
+    if (!entryGuard.ok) {
+      pstate.episodes[t.mint].action = 'skip_harga_invalid'; saveState();
+      const detail = `harga ${price} vs close sinyal ${ep.signalClose}`
+        + (entryGuard.priceRatio != null ? ` (rasio ${entryGuard.priceRatio.toExponential(2)})` : '')
+        + `, MC ${fmtUsd(t.mcUsd)}`
+        + (entryGuard.expectedMcUsd != null ? ` vs MC tersirat zona ${fmtUsd(entryGuard.expectedMcUsd)}` : '')
+        + (live?.pairAddress && t.pairAddress && live.pairAddress !== t.pairAddress ? `, pair live ${live.pairAddress} != pool candle ${t.pairAddress}` : '');
+      console.log(`[nixon-pullback] ENTRY DITOLAK ${t.name} (${t.symbol}): ${entryGuard.reason} — ${detail}. CA: ${t.mint}`);
+      await notify(`[nixon-pullback] ENTRY DITOLAK ${t.name} (${t.symbol}) — data harga tidak waras (${entryGuard.reason})\n${detail}\nSinyal zona -${ep.depthPct.toFixed(1)}% rasio ${ep.ratioInfinite ? '∞' : ep.ratio.toFixed(2)} dilewati, kas tidak disentuh.\nCA: ${t.mint}`);
+      continue;
+    }
     await notify(`[nixon-pullback] SINYAL ${t.name} (${t.symbol})\nClose 5m di zona -${ep.depthPct.toFixed(1)}% ATH beku · rasio up/down-volume ${ep.ratioInfinite ? '∞' : ep.ratio.toFixed(2)}${ep.ratioGtRecord ? ' (>1,2 ✓ validasi)' : ''}\nMC ${fmtUsd(t.mcUsd)} · umur pair ${t.ageDays != null ? (t.ageDays * 24).toFixed(1) + ' jam' : '?'} · TP +${cfg.pullback_tp_pct}% · SL -${cfg.pullback_sl_pct}% · time-stop ${cfg.pullback_time_stop_hours} jam\nCA: ${t.mint}`);
     // Mutasi buku lewat antrean yang sama dengan exit-watch.
     const opened = await withBookLock(() => {
