@@ -39,24 +39,28 @@ export function worthWatching(pool, cfg = {}) {
 
 // --- new_pools: sumber utama token migrasi sejak awal ---
 // Endpoint berisi semua dex (pump-fun bonding, meteora, dll), 20 pool/
-// halaman, urut terbaru. Pool PumpSwap = token baru migrasi. 10 halaman
-// per poll: launch bonding curve membanjiri halaman awal sehingga
-// migrasi beberapa menit lalu mudah tenggelam di luar 3 halaman
-// (diagnosis semalam: watchlist penuh tapi waiting hanya 2-3).
-// Hemat panggilan: berhenti paginasi bila seluruh halaman sudah lebih
-// tua dari jendela prioritas cek (default 120 menit) — halaman lebih
-// dalam pasti lebih tua lagi; dan rotasi pools pumpswap per siklus
-// dimatikan di config (new_pools menggantikannya).
-// Hormati 429: backoff eksponensial (atau retry_after), state persisten
-// di pstate.newPools { failures, nextAllowedAt, lastPollAt }.
+// halaman, urut terbaru. Pool PumpSwap = token baru migrasi.
+// Beban API (diagnosis 2026-12-10, candle gagal 10/24): 6 halaman/
+// poll tiap 150 dtk (dulu 10) — jendela pool-creation yang tercakup
+// ~2 menit dari interval 2,5 menit, cukup karena watchlist cap 120
+// sudah penuh dan sinyal median umur ~37 menit; panggilan hematnya
+// dialihkan ke cek candle waiting/jendela 15-120 menit. Polling
+// antar-siklus adalah SATU-SATUNYA penarik new_pools: discovery
+// siklus memakai cacheOnly agar tidak menarik 6 halaman lagi.
+// Pacing + backoff 429 global di gerbang src/gecko.js (discovery
+// prioritas rendah, tidak menunggu backoff: poll berikut saja);
+// backoff lokal persisten di pstate.newPools tetap sebagai rem kedua.
 let newPoolsCache = null; // { at, pools: Map }
-export async function discoverNewPools({ state, cfg = {}, fetchJson, sleepFn = sleep, now = Date.now() }) {
-  const pages = cfg.pullback_new_pools_pages ?? 10;
+export async function discoverNewPools({ state, cfg = {}, fetchJson, sleepFn = sleep, now = Date.now(), cacheOnly = false }) {
+  const pages = cfg.pullback_new_pools_pages ?? 6;
   const lookbackMs = (cfg.pullback_new_pools_lookback_min ?? 120) * 60000;
-  const delayMs = cfg.pullback_new_pools_delay_ms ?? 1500;
+  const delayMs = cfg.pullback_new_pools_delay_ms ?? 0;
   const cacheMs = cfg.pullback_new_pools_cache_ms ?? 60000;
   state.newPools ||= { failures: 0, nextAllowedAt: 0, lastPollAt: 0 };
   const st = state.newPools;
+  if (cacheOnly) {
+    return { pools: newPoolsCache?.pools || new Map(), fetched: ['cache'], cached: true, youngestMin: youngestMin(newPoolsCache?.pools, now) };
+  }
   if (now < (st.nextAllowedAt || 0)) {
     return { pools: newPoolsCache?.pools || new Map(), fetched: ['backoff'], backoff: true, youngestMin: youngestMin(newPoolsCache?.pools, now) };
   }

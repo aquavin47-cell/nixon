@@ -1,5 +1,6 @@
 import assert from 'node:assert';
-import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks } from '../src/pullback.js';
+import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks, fetchCandles5mResult } from '../src/pullback.js';
+import { createGeckoGate } from '../src/gecko.js';
 import { parseGeckoPools, worthWatching, discoverNewPools } from '../src/discovery.js';
 import { routeUpdate, extractCA, formatCaReport, pollingBackoffMs, describeError } from '../src/telegram.js';
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
@@ -102,7 +103,7 @@ const sel = selectCandleChecks(toks, cov, 24).map((t) => t.mint);
 ok(!sel.includes('deadInvalid') && !sel.includes('donePassed'), 'invalid/passed keluar dari cek candle');
 ok(sel[0] === 'wait1', 'waiting dicek pertama');
 ok(sel.indexOf('midNever') < sel.indexOf('midOldCheck') && sel.indexOf('midOldCheck') < sel.indexOf('midRecent'), 'umur 15-120 rotasi cek terlama');
-ok(sel.indexOf('midRecent') < sel.indexOf('newborn') && sel.indexOf('newborn') < sel.indexOf('oldToken'), 'newborn sesudah jendela 15-120, token tua terakhir');
+ok(!sel.includes('newborn') && sel[sel.length - 1] === 'oldToken', 'newborn <15 menit tidak dicek, token tua terakhir');
 ok(selectCandleChecks(toks, cov, 3).map((t) => t.mint).join() === 'wait1,midNever,midOldCheck', 'limit terisi waiting + jendela sinyal');
 // waiting banyak: semua waiting dulu, rotasi cek terlama di antara mereka
 const manyW = Array.from({length: 30}, (_, i) => ({ mint: 'w'+i, ageDays: min(60) }));
@@ -118,4 +119,57 @@ ok(pollingBackoffMs(1, { status: 409, message: '409' }) === 30000, 'backoff 409'
 ok(pollingBackoffMs(1, { retryAfterSec: 17, message: '429' }) === 17000, 'backoff retry_after');
 const netErr = new Error('fetch failed'); netErr.cause = { code: 'ECONNRESET' };
 ok(describeError(netErr) === 'fetch failed (ECONNRESET)', 'sebab fetch failed tampil');
+// --- beban API Gecko (2026-12-10: candle gagal 10/24 persisten) ---
+// Gerbang: pacing antar dispatch + prioritas candle di atas discovery.
+{
+  let vt = 0; const dispatched = [];
+  const gate = createGeckoGate({
+    nowFn: () => vt,
+    sleepFn: async (ms) => { vt += ms; },
+    fetchImpl: async (url) => { dispatched.push([url, vt]); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ url }) }; },
+  });
+  const cfgG = { pullback_gecko_min_gap_ms: 3000 };
+  const p1 = gate.fetchJson('low1', { priority: 1, cfg: cfgG });
+  const p2 = gate.fetchJson('low2', { priority: 1, cfg: cfgG });
+  const p3 = gate.fetchJson('candle', { priority: 0, cfg: cfgG });
+  await Promise.all([p1, p2, p3]);
+  ok(dispatched.map((d) => d[0]).join() === 'low1,candle,low2', 'gerbang: candle mendahului discovery antre');
+  ok(dispatched[1][1] - dispatched[0][1] >= 3000 && dispatched[2][1] - dispatched[1][1] >= 3000, 'gerbang: pacing minimum antar dispatch');
+}
+// Gerbang: 429 -> backoff global, panggilan berikut ditolak cepat
+// tanpa dispatch bila sisa backoff melebihi kesabaran pemanggil.
+{
+  let vt = 0; let calls = 0;
+  const gate = createGeckoGate({
+    nowFn: () => vt,
+    sleepFn: async (ms) => { vt += ms; },
+    fetchImpl: async () => { calls++; return { ok: false, status: 429, headers: { get: (h) => h === 'retry-after' ? '45' : null }, json: async () => ({}) }; },
+  });
+  const cfgG = { pullback_gecko_min_gap_ms: 0 };
+  await gate.fetchJson('a', { priority: 0, cfg: cfgG }).catch((e) => ok(e.status === 429 && e.retryAfterSec === 45, 'gerbang 429 retry_after'));
+  await gate.fetchJson('b', { priority: 1, cfg: cfgG, maxBackoffWaitMs: 0 }).catch((e) => ok(e.status === 429 && e.retryAfterSec === 45, 'backoff global: discovery ditolak cepat'));
+  ok(calls === 1, 'backoff global: tidak ada dispatch tambahan');
+  vt += 46000;
+  await gate.fetchJson('c', { priority: 0, cfg: cfgG }).catch(() => {});
+  ok(calls === 2, 'sesudah backoff lewat dispatch jalan lagi');
+}
+// Candle: satu percobaan tanpa retry, gagal di-cache per batas 5 menit.
+{
+  let calls = 0;
+  const err = new Error('429 x'); err.status = 429; err.retryAfterSec = 30;
+  const deps = { now: 1700000100000, fetchJson: async () => { calls++; throw err; } };
+  const r1 = await fetchCandles5mResult('PAIR429', {}, deps);
+  const r2 = await fetchCandles5mResult('PAIR429', {}, deps);
+  ok(r1.failed && r1.rateLimited && r1.retryAfterSec === 30 && calls === 1, 'candle 429: tanpa retry');
+  ok(r2.cached && r2.rateLimited && calls === 1, 'candle gagal di-cache per batas 5 menit');
+  const okDeps = { now: 1700000100000, fetchJson: async () => ({ data: { attributes: { ohlcv_list: [[1700000000, 1, 2, 0.5, 1.5, 100]] } } }) };
+  const r3 = await fetchCandles5mResult('PAIROK', {}, okDeps);
+  ok(!r3.failed && r3.candles.length === 1 && r3.candles[0].c === 1.5, 'candle sukses terparse');
+}
+// new_pools cacheOnly: discovery siklus tidak menarik halaman lagi.
+{
+  let calls = 0;
+  const r = await discoverNewPools({ state: {}, cfg: {}, fetchJson: async () => { calls++; return { data: [] }; }, sleepFn: async () => {}, now: npNow, cacheOnly: true });
+  ok(calls === 0 && r.cached && r.fetched.join() === 'cache', 'new_pools cacheOnly tanpa fetch');
+}
 console.log(`pullback ${n} check PASS`);

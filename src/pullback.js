@@ -6,7 +6,7 @@
 // pertama di zona yang rasionya lolos). Rasio >1,2 dicatat untuk validasi.
 // Entry segera sesudah close. TP +40%, SL -25%, time-stop 12 jam,
 // fee 0,5%/sisi. Paper saja: tidak ada wallet, tidak ada uang asli.
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+import { geckoFetchJson } from './gecko.js';
 
 // Rasio volume candle hijau / merah dari indeks lo s.d. i (inklusif).
 // down=0 & up>0 -> Infinity; keduanya 0 -> null.
@@ -89,8 +89,11 @@ export function analyzeEpisode(candles, cfg = {}) {
 //     yang sama, jadi cek ulang tidak pernah menghasilkan sinyal).
 //  1) waiting (cek terlama dulu agar semua waiting kebagian bila >limit).
 //  2) umur 15-120 menit, rotasi cek terlama (belum pernah dicek = 0).
-//  3) newborn <15 menit (yang paling dekat 15 menit dulu).
-//  4) sisanya >120 menit, rotasi cek terlama.
+//  3) sisanya >120 menit, rotasi cek terlama.
+//  Newborn <15 menit TIDAK dicek sama sekali (kecuali waiting, yang
+//  mustahil di umur itu): episode butuh >=3 candle tutup, dan candle
+//  pool newborn sering kosong — panggilan Gecko terbuang (smoke
+//  2026-12-10: 4/15 "gagal" ternyata candle kosong newborn).
 // tokenState: mint -> { phase, lastCandleCheckAt, ... } persisten.
 export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}) {
   const cap = Math.max(0, limit);
@@ -99,7 +102,8 @@ export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}
   const phase = (t) => tokenState[t.mint]?.phase;
   const minAgeMin = cfg.pullback_check_min_age_min ?? 15;
   const prioMaxAgeMin = cfg.pullback_check_priority_max_age_min ?? 120;
-  const eligible = tokens.filter((t) => phase(t) !== 'invalid' && phase(t) !== 'passed');
+  const eligible = tokens.filter((t) => phase(t) !== 'invalid' && phase(t) !== 'passed'
+    && (phase(t) === 'waiting' || ageMin(t) >= minAgeMin));
   const picked = [], seen = new Set();
   const take = (list) => {
     for (const t of list) {
@@ -111,7 +115,6 @@ export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}
   const byLastCheck = (a, b) => (lastCheck(a) - lastCheck(b)) || (ageMin(a) - ageMin(b));
   take(eligible.filter((t) => phase(t) === 'waiting').sort(byLastCheck));
   take(eligible.filter((t) => phase(t) !== 'waiting' && ageMin(t) >= minAgeMin && ageMin(t) <= prioMaxAgeMin).sort(byLastCheck));
-  take(eligible.filter((t) => ageMin(t) < minAgeMin).sort((a, b) => byLastCheck(a, b) || (ageMin(b) - ageMin(a))));
   take([...eligible].sort(byLastCheck));
   return picked;
 }
@@ -122,31 +125,49 @@ export function closedCandles(candles, nowMs = Date.now()) {
   return (candles || []).filter((c) => c.ts + 300 <= nowSec + 5);
 }
 
-// --- Candle 5m GeckoTerminal: cache per batas 5 menit + hormati 429 ---
-const candleCache = new Map(); // pair -> {boundary, value}
-export async function fetchCandles5m(pairAddress, cfg = {}) {
-  if (!pairAddress) return null;
-  const boundary = Math.floor(Date.now() / 300000);
+// --- Candle 5m GeckoTerminal: cache per batas 5 menit + gerbang global ---
+// Satu percobaan saja, TANPA retry: retry 429 lama (tidur 4 dtk lalu
+// hantam lagi) menggandakan panggilan gagal dan memperpanjang 429.
+// Pacing + backoff 429 global di src/gecko.js; candle prioritas
+// tertinggi dan mau menunggu backoff maks 15 dtk (sinyal segar <7
+// menit), lebih lama dari itu gagal cepat agar siklus tidak molor.
+// Hasil sukses DAN gagal di-cache per batas 5 menit: cek CA / siklus
+// yang sama tidak mengulang panggilan untuk pair yang sama.
+// limit 96 candle = 8 jam, cukup untuk watchlist umur <=6 jam
+// (dulu 288 = 24 jam, payload 3x tanpa guna).
+const candleCache = new Map(); // pair -> {boundary, candles, failed, rateLimited, retryAfterSec}
+export async function fetchCandles5mResult(pairAddress, cfg = {}, deps = {}) {
+  if (!pairAddress) return { candles: null, failed: true, rateLimited: false, cached: false };
+  const now = deps.now ?? Date.now();
+  const boundary = Math.floor(now / 300000);
   const hit = candleCache.get(pairAddress);
-  if (hit && hit.boundary === boundary) return hit.value;
-  const limit = cfg.pullback_candle_limit ?? 288; // 24 jam candle 5m
+  if (hit && hit.boundary === boundary) return { ...hit, cached: true };
+  for (const [k, v] of candleCache) if (v.boundary < boundary - 1) candleCache.delete(k);
+  const limit = cfg.pullback_candle_limit ?? 96;
   const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pairAddress}/ohlcv/minute?aggregate=5&limit=${limit}&currency=usd`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
-      if (r.status === 429) { await sleep(4000); continue; }
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json();
-      const rows = data?.data?.attributes?.ohlcv_list || [];
-      const value = rows.slice().reverse().map(([ts, o, h, l, c, v]) => ({ ts, o, h, l, c, v }));
-      candleCache.set(pairAddress, { boundary, value });
-      return value;
-    } catch (e) {
-      if (attempt === 1) { console.log(`[nixon-pullback] candle gagal ${String(pairAddress).slice(0, 8)}: ${e.message}`); return null; }
-      await sleep(2000);
-    }
+  const fetchJson = deps.fetchJson || ((u) => geckoFetchJson(u, {
+    priority: 0, cfg, maxBackoffWaitMs: cfg.pullback_candle_max_backoff_wait_ms ?? 15000,
+  }));
+  try {
+    const data = await fetchJson(url);
+    const rows = data?.data?.attributes?.ohlcv_list || [];
+    const candles = rows.slice().reverse().map(([ts, o, h, l, c, v]) => ({ ts, o, h, l, c, v }));
+    const result = { boundary, candles, failed: false, rateLimited: false, retryAfterSec: null };
+    candleCache.set(pairAddress, result);
+    return { ...result, cached: false };
+  } catch (e) {
+    const rateLimited = e.status === 429;
+    const result = {
+      boundary, candles: null, failed: true, rateLimited,
+      retryAfterSec: e.retryAfterSec ?? null,
+    };
+    candleCache.set(pairAddress, result);
+    console.log(`[nixon-pullback] candle gagal ${String(pairAddress).slice(0, 8)}: ${e.message}`);
+    return { ...result, cached: false };
   }
-  return null;
+}
+export async function fetchCandles5m(pairAddress, cfg = {}, deps = {}) {
+  return (await fetchCandles5mResult(pairAddress, cfg, deps)).candles;
 }
 
 // --- Paper pullback ---

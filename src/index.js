@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverGecko, discoverNewPools, worthWatching } from './discovery.js';
+import { geckoFetchJson } from './gecko.js';
 import {
-  analyzeEpisode, closedCandles, fetchCandles5m, openPullbackPosition, selectCandleChecks,
+  analyzeEpisode, closedCandles, fetchCandles5m, fetchCandles5mResult, openPullbackPosition, selectCandleChecks,
   entryCostSol, pullbackTriggers, evaluatePullbackExit, applyPullbackExit,
   pullbackEquitySol, pullbackStats,
 } from './pullback.js';
@@ -76,10 +77,17 @@ async function notify(text) {
   if (r && !r.ok) console.log(`[nixon-pullback] telegram gagal ${r.status}`);
 }
 
+// Semua panggilan Gecko lewat gerbang global (pacing + backoff 429
+// bersama, discovery prioritas rendah di bawah candle).
+const geckoJson = (url) => geckoFetchJson(url, { priority: 1, cfg, maxBackoffWaitMs: 0 });
+
 // Discovery segar, tiga sumber digabung + dedupe mint:
 // new_pools PumpSwap (utama, migrasi sejak awal) + DexScreener
 // profiles/boosts + GeckoTerminal pools pumpswap rotasi halaman.
-async function discoverMints() {
+// cacheOnlyNewPools: discovery siklus TIDAK menarik new_pools lagi
+// (polling antar-siklus satu-satunya penarik; hemat 6 panggilan/
+// siklus untuk cek candle). Bootstrap tetap menarik.
+async function discoverMints({ cacheOnlyNewPools = false } = {}) {
   const mints = new Set();
   let dexCount = 0;
   for (const url of [
@@ -91,8 +99,8 @@ async function discoverMints() {
     catch (e) { console.log(`[nixon-pullback] discovery dexscreener gagal: ${e.message}`); }
     await sleep(300);
   }
-  const newPools = await discoverNewPools({ state: pstate, cfg, fetchJson: getJson });
-  const gecko = await discoverGecko({ state: pstate, cfg, fetchJson: getJson });
+  const newPools = await discoverNewPools({ state: pstate, cfg, fetchJson: geckoJson, cacheOnly: cacheOnlyNewPools });
+  const gecko = await discoverGecko({ state: pstate, cfg, fetchJson: geckoJson });
   pstate.nextGeckoPage = gecko.nextGeckoPage; saveState();
   for (const mint of newPools.pools.keys()) mints.add(mint);
   for (const mint of gecko.pools.keys()) mints.add(mint);
@@ -245,23 +253,40 @@ async function runOnce() {
   }
   const byMint = new Map(watched.map((t) => [t.mint, t]));
 
-  // Cek candle 5m (batasi per siklus): invalid/passed keluar, waiting
-  // dulu, lalu umur 15-120 menit rotasi cek terlama, lalu newborn.
+  // Cek candle 5m (batasi per siklus, default 18): invalid/passed
+  // keluar, waiting dulu, lalu umur 15-120 menit rotasi cek terlama,
+  // lalu sisanya; newborn <15 menit tidak dicek. 18 sukses > 24
+  // dengan 10 gagal: kuota Gecko
+  // dipusatkan ke token yang episodenya mungkin memberi sinyal.
   const openMints = new Set(book.positions.map((p) => p.mint));
   const eligible = watched.filter((t) => t.pairAddress && !openMints.has(t.mint));
-  const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 24, cfg);
+  const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 18, cfg);
   const waitingBefore = eligible.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting');
   const waitingTotal = waitingBefore.length;
   const waitingChecked = candidates.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting').length;
   const waitingAgesBefore = waitingBefore.map((t) => t.ageDays).filter((a) => a != null).map((a) => a * 24);
-  let signals = 0, candleFailed = 0, passedNew = 0;
-  for (const t of candidates) {
-    const candles = closedCandles(await fetchCandles5m(t.pairAddress, cfg).catch(() => null));
-    await sleep(cfg.pullback_candle_delay_ms ?? 2500);
+  let signals = 0, candleFailed = 0, candleEmpty = 0, candleSkipped = 0, passedNew = 0;
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const t = candidates[ci];
+    const res = await fetchCandles5mResult(t.pairAddress, cfg);
+    const candles = closedCandles(res.candles);
+    // Pacing antar dispatch diatur gerbang Gecko; jeda tambahan hanya
+    // bila config memintanya (default 0, dulu 2,5 dtk di luar pacing).
+    if (!res.cached && cfg.pullback_candle_delay_ms) await sleep(cfg.pullback_candle_delay_ms);
     const prevCov = pstate.coverage[t.mint] || {};
     if (!candles?.length) {
-      candleFailed++;
-      // Gagal/kosong tetap dihitung dicek agar rotasi jalan; fase lama dipertahankan.
+      // Candle kosong (pool belum punya OHLCV) bukan kegagalan API.
+      if (!res.failed) candleEmpty++; else candleFailed++;
+      if (res.rateLimited) {
+        // 429: JANGAN geser rotasi (token ini tetap prioritas siklus
+        // berikut) dan berhenti cek siklus ini — backoff global
+        // sedang jalan, memaksa sisa kandidat hanya menambah gagal
+        // dan memolorkan siklus melewati kesegaran sinyal.
+        pstate.coverage[t.mint] = { ...prevCov, lastCandleErrorAt: Date.now() };
+        candleSkipped = candidates.length - ci - 1;
+        break;
+      }
+      // Gagal/kosong lain tetap dihitung dicek agar rotasi jalan; fase lama dipertahankan.
       pstate.coverage[t.mint] = { ...prevCov, lastCandleCheckAt: Date.now(), lastCandleErrorAt: Date.now() };
       continue;
     }
@@ -310,7 +335,7 @@ async function runOnce() {
   // (polling new_pools antar-siklus tetap jalan). Posisi dimonitor
   // dengan data segar ini; exit-watch 45 detik tetap jalur utama exit.
   if (!bootstrapped) {
-    const disc = await discoverMints();
+    const disc = await discoverMints({ cacheOnlyNewPools: true });
     const fresh = await enrich(disc.mints);
     // Pool new_pools masuk watchlist walau DexScreener belum mengindeksnya;
     // data DexScreener (lebih kaya) menimpa bila ada.
@@ -349,8 +374,8 @@ async function runOnce() {
   const funnel = Object.entries(phaseCount).map(([k, v]) => `${k} ${v}`).join(', ');
   const durationSec = ((Date.now() - cycleStart) / 1000).toFixed(0);
   console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar (termuda ${youngestWatchedMin != null ? youngestWatchedMin.toFixed(1) + ' menit' : '-'}), ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
-  console.log(`[nixon-pullback] funnel: ${funnel}; passed baru ${passedNew}, expired ${expired}, candle gagal ${candleFailed}/${candidates.length}, durasi siklus ${durationSec} dtk`);
-  return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked, passedNew, expired, candleFailed };
+  console.log(`[nixon-pullback] funnel: ${funnel}; passed baru ${passedNew}, expired ${expired}, candle gagal ${candleFailed}/${candidates.length}, candle kosong ${candleEmpty}, candle dilewati ${candleSkipped}, durasi siklus ${durationSec} dtk`);
+  return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked, passedNew, expired, candleFailed, candleEmpty, candleSkipped };
 }
 
 async function checkCA(ca) {
@@ -418,7 +443,7 @@ exitWatchLoop();
 const newPoolsPollSec = Math.min(180, Math.max(60, cfg.pullback_new_pools_poll_sec ?? 90));
 async function newPoolsLoop() {
   try {
-    const r = await discoverNewPools({ state: pstate, cfg, fetchJson: getJson });
+    const r = await discoverNewPools({ state: pstate, cfg, fetchJson: geckoJson });
     saveState();
     if (r.pools.size) {
       const watched = mergeWatch([...r.pools.values()]);

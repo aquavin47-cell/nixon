@@ -14,15 +14,20 @@ data latih saja; expectancy semua +11,38%, uji +8,26%, WR 56%, n=25 —
 caveat survivorship, bukan ekspektasi live):
 
 1. Discovery tiga sumber digabung + dedupe mint: GeckoTerminal
-   `new_pools` terfilter dex `pumpswap` (10 halaman/poll, berhenti
+   `new_pools` terfilter dex `pumpswap` (6 halaman/poll, berhenti
    paginasi bila halaman sudah >120 menit, polling tiap 150 detik
-   di antara siklus candle + tiap siklus; 429 = backoff eksponensial/
-   `retry_after`, state di `pullback-state.json`) agar token migrasi
-   dipantau sejak menit pertama, dan DexScreener profiles/boosts.
+   di antara siklus candle saja — discovery siklus memakai cache,
+   tidak menarik halaman lagi) agar token migrasi dipantau sejak
+   menit pertama, dan DexScreener profiles/boosts.
    Rotasi GeckoTerminal pools `pumpswap` dimatikan di config
-   (`pullback_gecko_pages_per_cycle: 0`) untuk menghemat kuota Gecko
-   bagi new_pools 10 halaman + cek candle. Log discovery menyebut
-   sumber + umur token termuda.
+   (`pullback_gecko_pages_per_cycle: 0`) untuk menghemat kuota Gecko.
+   Semua panggilan Gecko (candle + discovery) lewat gerbang global
+   `src/gecko.js`: antrean prioritas candle di atas discovery, pacing
+   minimum 5 detik antar dispatch (`pullback_gecko_min_gap_ms`), dan
+   backoff 429 global (`retry_after`/eksponensial) yang menahan semua
+   panggilan Gecko; discovery tidak menunggu backoff (poll berikut),
+   candle menunggu maks 15 detik. Log discovery menyebut sumber +
+   umur token termuda.
    Watchlist persisten
    token PumpSwap umur ≤6 jam (dihitung dari waktu buat pair, bukan
    terakhir terlihat), maks 120 termuda.
@@ -44,16 +49,23 @@ caveat survivorship, bukan ekspektasi live):
    tidak dikejar; 1 trade per token per episode.
 5. Paper: kas 1 SOL, size 0,1 SOL, maks 3 posisi, TP +40%, SL −25%,
    time-stop 12 jam, fee simulasi 0,5%/sisi. Candle dicek maks
-   24 token/siklus dari watchlist 120: token fase `invalid`/`passed`
+   18 token/siklus dari watchlist 120: token fase `invalid`/`passed`
    keluar dari cek selamanya (episode selesai), lalu `waiting`, lalu
-   umur 15–120 menit rotasi cek terlama, lalu newborn <15 menit, lalu
-   sisanya. (Diagnosis semalam 2026-12-09/10: watchlist 120 termuda
+   umur 15–120 menit rotasi cek terlama, lalu sisanya; newborn
+   <15 menit tidak dicek (episode butuh ≥3 candle tutup, candle
+   pool-nya sering kosong). (Diagnosis semalam 2026-12-09/10: watchlist 120 termuda
    1 menit, waiting hanya 2–3, 0 sinyal — slot habis untuk episode
-   selesai dan newborn yang episodenya belum terbentuk.)
+   selesai dan newborn yang episodenya belum terbentuk. Beban API
+   2026-12-10: candle gagal 10/24 persisten karena burst candle +
+   new_pools tumpang tindih dan retry 429; cek dipangkas 24→18,
+   retry dihapus, pacing/backoff global di gerbang Gecko — 18 cek
+   sukses lebih baik dari 24 dengan 10 gagal.)
    Log siklus mencatat terpantau/dicek/waiting+umurnya/segar dicek/
    rentang umur dicek, plus baris funnel: hitungan fase watchlist,
-   passed baru, expired, candle gagal, durasi siklus. Jeda
-   2,5 detik, cache per batas 5 menit. `athMcUsd` aproksimasi
+   passed baru, expired, candle gagal/dilewati, durasi siklus.
+   Cache candle (sukses dan gagal) per batas 5 menit, limit 96
+   candle; gagal 429 tidak menggeser rotasi dan menghentikan sisa
+   cek siklus itu. `athMcUsd` aproksimasi
    `entryMcUsd × (ath/entryPrice)` dicatat di log entry+exit; statistik
    band ATH MC ≤$200K vs >$200K tampil di Mini App.
 
