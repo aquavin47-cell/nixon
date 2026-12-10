@@ -37,7 +37,14 @@ export function analyzeEpisode(candles, cfg = {}) {
   const zoneMax = cfg.pullback_zone_max_pct ?? 60;
   const ratioMin = cfg.pullback_ratio_min ?? 0.8;
   const ratioRecord = cfg.pullback_ratio_record ?? 1.2;
-  if (!candles || candles.length < 3) return { phase: 'tracking', ath: null };
+  if (!candles || candles.length < 3) {
+    const ath0 = candles?.length ? Math.max(...candles.map((c) => c.h)) : null;
+    const last0 = candles?.[candles.length - 1];
+    return {
+      phase: 'tracking', ath: ath0,
+      depthPct: ath0 > 0 && last0 ? (1 - last0.c / ath0) * 100 : null,
+    };
+  }
   let ath = candles[0].h, athI = 0, frozen = null, pullStart = null, minLow = null;
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
@@ -48,8 +55,8 @@ export function analyzeEpisode(candles, cfg = {}) {
       } else continue;
     } else {
       minLow = Math.min(minLow, c.l);
-      if (c.h > frozen) return { phase: 'invalid', reason: 'lewat_ath', ath: frozen, athTs: candles[athI].ts, pullStartTs: candles[pullStart].ts };
-      if (minLow <= frozen * 0.20) return { phase: 'invalid', reason: 'tembus_80', ath: frozen, athTs: candles[athI].ts, pullStartTs: candles[pullStart].ts };
+      if (c.h > frozen) return { phase: 'invalid', reason: 'lewat_ath', ath: frozen, athTs: candles[athI].ts, pullStartTs: candles[pullStart].ts, depthPct: (1 - c.c / frozen) * 100 };
+      if (minLow <= frozen * 0.20) return { phase: 'invalid', reason: 'tembus_80', ath: frozen, athTs: candles[athI].ts, pullStartTs: candles[pullStart].ts, depthPct: (1 - c.c / frozen) * 100 };
     }
     const depthPct = (1 - c.c / frozen) * 100;
     if (depthPct < zoneMin || depthPct > zoneMax) continue;
@@ -65,7 +72,16 @@ export function analyzeEpisode(candles, cfg = {}) {
       episodeKey: `${candles[athI].ts}:${candles[pullStart].ts}`,
     };
   }
-  if (frozen == null) return { phase: 'tracking', ath, athTs: candles[athI].ts };
+  if (frozen == null) {
+    const lastT = candles[candles.length - 1];
+    return {
+      phase: 'tracking', ath, athTs: candles[athI].ts,
+      // Kedalaman close terakhir vs ATH berjalan: disimpan di coverage
+      // agar token mendekati zona (-25 s.d. -40%) bisa diprioritaskan
+      // ceknya sebelum ATH-nya beku sekalipun.
+      depthPct: ath > 0 ? (1 - lastT.c / ath) * 100 : null,
+    };
+  }
   const last = candles[candles.length - 1];
   return {
     phase: 'waiting', ath: frozen, athTs: candles[athI].ts,
@@ -80,30 +96,47 @@ export function analyzeEpisode(candles, cfg = {}) {
 // Diagnosis semalam 2026-12-09/10: watchlist 120 termuda 1 menit,
 // waiting hanya 2-3, 0 sinyal. Slot cek habis untuk token yang
 // episodenya sudah selesai (invalid/passed dicek ulang terus) dan
-// newborn <15 menit yang episodenya belum mungkin terbentuk
-// (ATH median 0,3 jam, sinyal median ~37 menit), sementara token
-// umur 15-120 menit — jendela sinyal sebenarnya — antre rotasi.
+// newborn yang episodenya belum mungkin terbentuk (ATH median
+// 0,3 jam, sinyal median ~37 menit), sementara token jendela sinyal
+// antre rotasi. Batas newborn diturunkan 15 -> 10 menit: sinyal
+// tercepat teramati umur belasan menit, dan 2 candle tutup pertama
+// sudah cukup untuk mulai membaca kedalaman.
 // Urutan sekarang:
 //  0) invalid/passed KELUAR dari cek candle selamanya (episode selesai;
 //     analyzeEpisode dari candle awal akan selalu mengembalikan fase
 //     yang sama, jadi cek ulang tidak pernah menghasilkan sinyal).
-//  1) waiting (cek terlama dulu agar semua waiting kebagian bila >limit).
-//  2) umur 15-120 menit, rotasi cek terlama (belum pernah dicek = 0).
-//  3) sisanya >120 menit, rotasi cek terlama.
-//  Newborn <15 menit TIDAK dicek sama sekali (kecuali waiting, yang
-//  mustahil di umur itu): episode butuh >=3 candle tutup, dan candle
-//  pool newborn sering kosong — panggilan Gecko terbuang (smoke
-//  2026-12-10: 4/15 "gagal" ternyata candle kosong newborn).
-// tokenState: mint -> { phase, lastCandleCheckAt, ... } persisten.
+//  1) waiting yang close terakhirnya DI ZONA (-40 s.d. -60%): sinyal
+//     bisa lahir di close berikut bila rasio lolos, cek terlama dulu.
+//  2) token MENDEKATI ZONA, kedalaman terakhir -25 s.d. -40% (dari
+//     coverage.depthPct, fase apa pun selain terminal): satu candle
+//     lagi bisa masuk zona, jadi di atas rotasi umur. Terdalam dulu
+//     (paling dekat zona), lalu cek terlama.
+//  3) waiting sisanya (memantul <25% / lebih dalam dari zona).
+//  4) umur 10-120 menit, rotasi cek terlama (belum pernah dicek = 0).
+//  5) sisanya >120 menit, rotasi cek terlama.
+//  Newborn <10 menit TIDAK dicek (kecuali waiting / kedalaman sudah
+//  mendekati zona): candle pool-nya sering kosong — panggilan Gecko
+//  terbuang (smoke 2026-12-10: 4/15 "gagal" candle kosong newborn).
+// tokenState: mint -> { phase, depthPct, lastCandleCheckAt, ... }
+// persisten (coverage); depthPct = kedalaman close terakhir vs ATH
+// (beku untuk waiting, berjalan untuk tracking).
 export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}) {
   const cap = Math.max(0, limit);
   const ageMin = (t) => t.ageDays == null ? Infinity : t.ageDays * 1440;
   const lastCheck = (t) => tokenState[t.mint]?.lastCandleCheckAt || 0;
   const phase = (t) => tokenState[t.mint]?.phase;
-  const minAgeMin = cfg.pullback_check_min_age_min ?? 15;
+  const depth = (t) => tokenState[t.mint]?.depthPct;
+  const minAgeMin = cfg.pullback_check_min_age_min ?? 10;
   const prioMaxAgeMin = cfg.pullback_check_priority_max_age_min ?? 120;
+  // Batas kedalaman mengikuti parameter strategi yang ada (freeze
+  // 25% -> tepi zona 40% -> dasar zona 60%), bukan angka baru.
+  const nearMin = cfg.pullback_freeze_pct ?? 25;
+  const zoneMin = cfg.pullback_zone_min_pct ?? 40;
+  const zoneMax = cfg.pullback_zone_max_pct ?? 60;
+  const nearZone = (t) => depth(t) != null && depth(t) >= nearMin && depth(t) <= zoneMin;
+  const inZone = (t) => depth(t) != null && depth(t) >= zoneMin && depth(t) <= zoneMax;
   const eligible = tokens.filter((t) => phase(t) !== 'invalid' && phase(t) !== 'passed'
-    && (phase(t) === 'waiting' || ageMin(t) >= minAgeMin));
+    && (phase(t) === 'waiting' || nearZone(t) || ageMin(t) >= minAgeMin));
   const picked = [], seen = new Set();
   const take = (list) => {
     for (const t of list) {
@@ -113,6 +146,9 @@ export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}
     }
   };
   const byLastCheck = (a, b) => (lastCheck(a) - lastCheck(b)) || (ageMin(a) - ageMin(b));
+  const byDepthThenCheck = (a, b) => (depth(b) - depth(a)) || byLastCheck(a, b);
+  take(eligible.filter((t) => phase(t) === 'waiting' && inZone(t)).sort(byLastCheck));
+  take(eligible.filter((t) => nearZone(t)).sort(byDepthThenCheck));
   take(eligible.filter((t) => phase(t) === 'waiting').sort(byLastCheck));
   take(eligible.filter((t) => phase(t) !== 'waiting' && ageMin(t) >= minAgeMin && ageMin(t) <= prioMaxAgeMin).sort(byLastCheck));
   take([...eligible].sort(byLastCheck));

@@ -25,6 +25,11 @@ let over = [mk(0,40,100,38,95,1000), mk(1,95,96,70,74,500), mk(2,74,101,73,99,90
 ok(analyzeEpisode(over, cfg).phase === 'invalid', 'lewat ATH invalid');
 // belum pullback 25% -> tracking
 ok(analyzeEpisode([mk(0,40,100,90,95,1), mk(1,95,99,85,90,1)], cfg).phase === 'tracking', 'tracking');
+// kedalaman terakhir selalu terisi untuk coverage (prioritas cek):
+// tracking vs ATH berjalan, waiting vs ATH beku, <3 candle pun ada.
+ok(Math.abs(analyzeEpisode([mk(0,40,100,90,95,1), mk(1,95,99,85,90,1), mk(2,90,92,80,82,1)], cfg).depthPct - 18) < 1e-9, 'depth tracking tersimpan');
+ok(Math.abs(analyzeEpisode([mk(0,40,100,90,70,1)], cfg).depthPct - 30) < 1e-9, 'depth <3 candle tersimpan');
+ok(Math.abs(analyzeEpisode(dead, cfg).depthPct - 80) < 1e-9, 'depth invalid tersimpan');
 // rasio tak hingga
 ok(upDownRatio([mk(0,1,2,1,2,100)], 0, 0) === Infinity, 'rasio inf');
 ok(upDownRatio([mk(0,2,2,1,2,100)], 0, 0) === null, 'rasio null');
@@ -78,7 +83,8 @@ ok(routeUpdate({ message: { chat: { id: 2 }, text: '/status' } }, 1).type === 'i
 ok(formatCaReport({ token: { name: 'T', symbol: 'T', mint: 'M', mcUsd: 50000, ageDays: 0.5, venue: 'pumpswap', volumeH24Usd: 1000 }, episode: ep }).includes('SINYAL'), 'laporan CA sinyal');
 // cakupan (diagnosis semalam 2026-12-09/10: watchlist 120 termuda
 // 1 menit, waiting 2-3, 0 sinyal): invalid/passed keluar dari cek,
-// waiting dulu, umur 15-120 menit rotasi cek terlama, lalu newborn.
+// waiting di zona dulu, kedalaman -25 s.d. -40% mendekati zona,
+// waiting sisanya, umur 10-120 menit rotasi cek terlama, lalu sisanya.
 const min = (m) => m / 1440;
 const toks = [
   { mint: 'newborn', ageDays: min(3) },
@@ -102,8 +108,51 @@ const cov = {
 const sel = selectCandleChecks(toks, cov, 24).map((t) => t.mint);
 ok(!sel.includes('deadInvalid') && !sel.includes('donePassed'), 'invalid/passed keluar dari cek candle');
 ok(sel[0] === 'wait1', 'waiting dicek pertama');
-ok(sel.indexOf('midNever') < sel.indexOf('midOldCheck') && sel.indexOf('midOldCheck') < sel.indexOf('midRecent'), 'umur 15-120 rotasi cek terlama');
-ok(!sel.includes('newborn') && sel[sel.length - 1] === 'oldToken', 'newborn <15 menit tidak dicek, token tua terakhir');
+ok(sel.indexOf('midNever') < sel.indexOf('midOldCheck') && sel.indexOf('midOldCheck') < sel.indexOf('midRecent'), 'umur 10-120 rotasi cek terlama');
+ok(!sel.includes('newborn') && sel[sel.length - 1] === 'oldToken', 'newborn <10 menit tidak dicek, token tua terakhir');
+// batas newborn 10 menit: umur 10-14 menit kini ikut rotasi umur,
+// di bawah 10 tetap keluar kecuali kedalamannya mendekati zona.
+{
+  const t10 = [
+    { mint: 'age9', ageDays: min(9) },
+    { mint: 'age10', ageDays: min(10) },
+    { mint: 'age12', ageDays: min(12) },
+    { mint: 'youngNear', ageDays: min(6) },
+  ];
+  const c10 = {
+    age9: { phase: 'tracking', depthPct: 5, lastCandleCheckAt: 0 },
+    age10: { phase: 'tracking', depthPct: 5, lastCandleCheckAt: 0 },
+    age12: { phase: 'tracking', depthPct: 5, lastCandleCheckAt: 0 },
+    youngNear: { phase: 'tracking', depthPct: 32, lastCandleCheckAt: 0 },
+  };
+  const s10 = selectCandleChecks(t10, c10, 24).map((t) => t.mint);
+  ok(!s10.includes('age9') && s10.includes('age10') && s10.includes('age12'), 'batas cek newborn 10 menit');
+  ok(s10[0] === 'youngNear', 'newborn mendekati zona tetap dicek');
+}
+// kedalaman -25 s.d. -40% di atas rotasi umur (dan waiting jauh),
+// waiting di zona tetap paling dulu; terdalam = paling dekat zona.
+{
+  const td = [
+    { mint: 'ageNever', ageDays: min(30) },
+    { mint: 'nearShallow', ageDays: min(300) },
+    { mint: 'nearDeep', ageDays: min(300) },
+    { mint: 'waitFar', ageDays: min(60) },
+    { mint: 'waitZone', ageDays: min(60) },
+    { mint: 'tooShallow', ageDays: min(300) },
+    { mint: 'nearInvalid', ageDays: min(60) },
+  ];
+  const cd = {
+    nearShallow: { phase: 'tracking', depthPct: 27, lastCandleCheckAt: 0 },
+    nearDeep: { phase: 'waiting', depthPct: 38, lastCandleCheckAt: 999999 },
+    waitFar: { phase: 'waiting', depthPct: 10, lastCandleCheckAt: 0 },
+    waitZone: { phase: 'waiting', depthPct: 50, lastCandleCheckAt: 999999 },
+    tooShallow: { phase: 'tracking', depthPct: 24.9, lastCandleCheckAt: 0 },
+    nearInvalid: { phase: 'invalid', depthPct: 35, lastCandleCheckAt: 0 },
+  };
+  const sd = selectCandleChecks(td, cd, 24).map((t) => t.mint);
+  ok(sd.join() === 'waitZone,nearDeep,nearShallow,waitFar,ageNever,tooShallow', 'prioritas kedalaman mendekati zona di atas rotasi umur');
+  ok(selectCandleChecks(td, cd, 3).map((t) => t.mint).join() === 'waitZone,nearDeep,nearShallow', 'limit terisi zona + mendekati zona');
+}
 ok(selectCandleChecks(toks, cov, 3).map((t) => t.mint).join() === 'wait1,midNever,midOldCheck', 'limit terisi waiting + jendela sinyal');
 // waiting banyak: semua waiting dulu, rotasi cek terlama di antara mereka
 const manyW = Array.from({length: 30}, (_, i) => ({ mint: 'w'+i, ageDays: min(60) }));

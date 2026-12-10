@@ -44,7 +44,7 @@ export function worthWatching(pool, cfg = {}) {
 // poll tiap 150 dtk (dulu 10) — jendela pool-creation yang tercakup
 // ~2 menit dari interval 2,5 menit, cukup karena watchlist cap 120
 // sudah penuh dan sinyal median umur ~37 menit; panggilan hematnya
-// dialihkan ke cek candle waiting/jendela 15-120 menit. Polling
+// dialihkan ke cek candle waiting/jendela 10-120 menit. Polling
 // antar-siklus adalah SATU-SATUNYA penarik new_pools: discovery
 // siklus memakai cacheOnly agar tidak menarik 6 halaman lagi.
 // Pacing + backoff 429 global di gerbang src/gecko.js (discovery

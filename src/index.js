@@ -38,8 +38,9 @@ const state = { status: 'mulai', lastRunAt: null, watched: 0, lastChecked: 0, la
 const book = loadJson(POSITIONS_FILE, null) || { cashSol: cfg.pullback_capital_sol ?? 1, positions: [], nextId: 1 };
 const pstate = loadJson(STATE_FILE, { nextGeckoPage: 1, episodes: {}, coverage: {} });
 pstate.episodes ||= {};
-// coverage: mint -> { phase, depthPct, lastCandleCheckAt } fase terakhir
-// tiap token, untuk prioritas 'waiting' + rotasi cek candle.
+// coverage: mint -> { phase, depthPct, lastCandleCheckAt } fase +
+// kedalaman close terakhir tiap token, untuk prioritas waiting /
+// mendekati zona (-25 s.d. -40%) + rotasi cek candle.
 pstate.coverage ||= {};
 const saveBook = () => saveJson(POSITIONS_FILE, book);
 const saveState = () => saveJson(STATE_FILE, pstate);
@@ -254,8 +255,9 @@ async function runOnce() {
   const byMint = new Map(watched.map((t) => [t.mint, t]));
 
   // Cek candle 5m (batasi per siklus, default 18): invalid/passed
-  // keluar, waiting dulu, lalu umur 15-120 menit rotasi cek terlama,
-  // lalu sisanya; newborn <15 menit tidak dicek. 18 sukses > 24
+  // keluar, waiting di zona dulu, lalu kedalaman -25 s.d. -40%
+  // (mendekati zona), waiting sisanya, umur 10-120 menit rotasi cek
+  // terlama, lalu sisanya; newborn <10 menit tidak dicek. 18 sukses > 24
   // dengan 10 gagal: kuota Gecko
   // dipusatkan ke token yang episodenya mungkin memberi sinyal.
   const openMints = new Set(book.positions.map((p) => p.mint));

@@ -32,6 +32,6 @@
   "pullback_gecko_min_gap_ms": 5000,
   "pullback_gecko_backoff_base_ms": 30000,
   "pullback_new_pools_lookback_min": 120,
-  "pullback_check_min_age_min": 15,
+  "pullback_check_min_age_min": 10,
   "pullback_check_priority_max_age_min": 120
 }

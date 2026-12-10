@@ -50,10 +50,12 @@ caveat survivorship, bukan ekspektasi live):
 5. Paper: kas 1 SOL, size 0,1 SOL, maks 3 posisi, TP +40%, SL −25%,
    time-stop 12 jam, fee simulasi 0,5%/sisi. Candle dicek maks
    18 token/siklus dari watchlist 120: token fase `invalid`/`passed`
-   keluar dari cek selamanya (episode selesai), lalu `waiting`, lalu
-   umur 15–120 menit rotasi cek terlama, lalu sisanya; newborn
-   <15 menit tidak dicek (episode butuh ≥3 candle tutup, candle
-   pool-nya sering kosong). (Diagnosis semalam 2026-12-09/10: watchlist 120 termuda
+   keluar dari cek selamanya (episode selesai), lalu `waiting` yang
+   close terakhirnya di zona, lalu token berkedalaman −25 s.d. −40%
+   (mendekati zona, dari `coverage.depthPct` yang disimpan tiap cek),
+   lalu `waiting` sisanya, lalu umur 10–120 menit rotasi cek terlama,
+   lalu sisanya; newborn <10 menit tidak dicek kecuali sudah
+   mendekati zona (candle pool-nya sering kosong). (Diagnosis semalam 2026-12-09/10: watchlist 120 termuda
    1 menit, waiting hanya 2–3, 0 sinyal — slot habis untuk episode
    selesai dan newborn yang episodenya belum terbentuk. Beban API
    2026-12-10: candle gagal 10/24 persisten karena burst candle +
