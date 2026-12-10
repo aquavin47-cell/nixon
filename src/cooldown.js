@@ -239,6 +239,26 @@ export function cooldownThesis({ token, signal, price, now, cfg }) {
   };
 }
 
+// Tesis 4 syarat yang sama persis dengan journal, untuk Telegram
+// entry (permintaan user 2026-12-10: tesis dikirim ke Telegram).
+export function cooldownThesisTelegramText(thesis) {
+  return [
+    'Tesis (4 syarat):',
+    `1. Apa: ${thesis.apa}`,
+    `2. Kenapa: ${thesis.kenapa}`,
+    `3. Pembatal: ${thesis.pembatal}`,
+    `4. Kapan cut: ${thesis.kapanCut}`,
+  ].join('\n');
+}
+
+export function cooldownOutcomeText(reason) {
+  return reason === 'tp'
+    ? 'Tesis cooldown terbukti di trade ini: pantulan mencapai TP.'
+    : reason === 'sl'
+      ? 'Tesis batal: harga tembus SL, cut otomatis sesuai rencana.'
+      : 'Tesis kedaluwarsa: time-stop tanpa TP, posisi ditutup sesuai rencana.';
+}
+
 // Runner cooldown: discovery + scan candle 1h berkala hemat API,
 // monitor exit, semua file data/cooldown-* sendiri.
 // deps: { cfg, root, notify, fetchTokensBatch, geckoJson, fmtUsd, log }
@@ -339,18 +359,15 @@ export function createCooldownRunner(deps) {
         const rec = applyCooldownExit(pos, action, t.priceUsd, t.mcUsd, now, cfg);
         book.cashSol += rec.proceedsSol;
         appendJsonl(TRADES_FILE, rec);
+        const penilaian = cooldownOutcomeText(rec.reason);
         appendJsonl(JOURNAL_FILE, {
           event: 'outcome', play: 'cooldown', at: now, positionId: pos.id,
           mint: pos.mint, name: pos.name, symbol: pos.symbol, reason: rec.reason,
           pnlSol: rec.pnlSol, pnlPct: rec.pnlPct, holdHours: rec.holdHours,
-          penilaian: rec.reason === 'tp'
-            ? 'Tesis cooldown terbukti di trade ini: pantulan mencapai TP.'
-            : rec.reason === 'sl'
-              ? 'Tesis batal: harga tembus SL, cut otomatis sesuai rencana.'
-              : 'Tesis kedaluwarsa: time-stop tanpa TP, posisi ditutup sesuai rencana.',
+          penilaian,
         });
         book.positions = book.positions.filter((p) => p.id !== pos.id);
-        out.push(`${COOLDOWN_LABEL} EXIT ${pos.name} (${pos.symbol}) — ${REASON[rec.reason]}\nPnL ${rec.pnlSol >= 0 ? '+' : ''}${rec.pnlSol.toFixed(4)} SOL (${rec.pnlPct >= 0 ? '+' : ''}${rec.pnlPct.toFixed(1)}%) · hold ${rec.holdHours.toFixed(1)} jam\nMC ${fmtUsd(t.mcUsd)} · kas cooldown ${book.cashSol.toFixed(4)} SOL\nCA: ${pos.mint}`);
+        out.push(`${COOLDOWN_LABEL} EXIT ${pos.name} (${pos.symbol}) — ${REASON[rec.reason]}\nPnL ${rec.pnlSol >= 0 ? '+' : ''}${rec.pnlSol.toFixed(4)} SOL (${rec.pnlPct >= 0 ? '+' : ''}${rec.pnlPct.toFixed(1)}%) · hold ${rec.holdHours.toFixed(1)} jam\nHasil tesis: ${penilaian}\nMC ${fmtUsd(t.mcUsd)} · kas cooldown ${book.cashSol.toFixed(4)} SOL\nCA: ${pos.mint}`);
       }
       saveBook();
       return out;
@@ -413,8 +430,10 @@ export function createCooldownRunner(deps) {
         if (book.positions.some((p) => p.mint === t.mint)) { cstate.episodes[t.mint].action = 'skip_sudah_terbuka'; saveState(); return null; }
         const pos = openCooldownPosition({ id: book.nextId++, token, signal: sig, price, now: Date.now(), cfg });
         if (book.cashSol < cooldownEntryCostSol(pos, cfg)) { cstate.episodes[t.mint].action = 'skip_kas'; saveState(); return null; }
-        // Journal tesis ditulis sebelum entry dibukukan.
-        appendJsonl(JOURNAL_FILE, { ...cooldownThesis({ token, signal: sig, price, now: Date.now(), cfg }), positionId: pos.id });
+        // Journal tesis ditulis sebelum entry dibukukan; objek yang
+        // sama dikirim ke Telegram sesudah entry.
+        const thesis = { ...cooldownThesis({ token, signal: sig, price, now: Date.now(), cfg }), positionId: pos.id };
+        appendJsonl(JOURNAL_FILE, thesis);
         book.cashSol -= cooldownEntryCostSol(pos, cfg);
         book.positions.push(pos);
         cstate.episodes[t.mint].action = 'entry'; saveState(); saveBook();
@@ -424,11 +443,11 @@ export function createCooldownRunner(deps) {
           athMcUsd: pos.athMcUsd, sizeSol: pos.sizeSol, depthPct: sig.depthPct,
           rangePct: sig.rangePct, vol24Usd: sig.vol24Usd, ageHours: sig.ageHours, at: pos.entryAt,
         });
-        return pos;
+        return { pos, thesis };
       });
       if (!opened) continue;
-      const trig = cooldownTriggers(opened, cfg);
-      await notify(`${COOLDOWN_LABEL} ENTRY paper ${opened.name} (${opened.symbol}) ${opened.sizeSol} SOL\nMC ${fmtUsd(opened.entryMcUsd)} · ATH MC ±${fmtUsd(opened.athMcUsd)} · TP ${fmtUsd(trig.tpMcUsd)} · SL ${fmtUsd(trig.slMcUsd)} · kas cooldown sisa ${book.cashSol.toFixed(4)} SOL\nCA: ${opened.mint}`);
+      const trig = cooldownTriggers(opened.pos, cfg);
+      await notify(`${COOLDOWN_LABEL} ENTRY paper ${opened.pos.name} (${opened.pos.symbol}) ${opened.pos.sizeSol} SOL\nMC ${fmtUsd(opened.pos.entryMcUsd)} · ATH MC ±${fmtUsd(opened.pos.athMcUsd)} · TP ${fmtUsd(trig.tpMcUsd)} · SL ${fmtUsd(trig.slMcUsd)} · kas cooldown sisa ${book.cashSol.toFixed(4)} SOL\n${cooldownThesisTelegramText(opened.thesis)}\nCA: ${opened.pos.mint}`);
     }
     saveJson(WATCH_FILE, Object.fromEntries([...watchByMint.values()].map((w) => [w.mint, w])));
     await monitorPositions();

@@ -6,7 +6,7 @@ import path from 'node:path';
 import {
   analyzeCooldown, closedCandles1h, cooldownWorthWatching, mergeCooldownWatch,
   openCooldownPosition, evaluateCooldownExit, applyCooldownExit,
-  cooldownStats, cooldownThesis, createCooldownRunner,
+  cooldownStats, cooldownThesis, cooldownThesisTelegramText, cooldownOutcomeText, createCooldownRunner,
 } from '../src/cooldown.js';
 import { renderBody } from '../src/miniapp.js';
 import { statusText, positionsText } from '../src/telegram.js';
@@ -85,6 +85,12 @@ ok(Math.abs(exit.pnlPct - 98.5) < 0.01, `TP bersih fee 1%: ${exit.pnlPct}`);
 ok(cooldownStats([exit]).closed === 1, 'statistik cooldown');
 const thesis = cooldownThesis({ token, signal, price: 40, now: 1000000, cfg });
 ok(thesis.apa && thesis.kenapa && thesis.pembatal && thesis.kapanCut, 'journal tesis 4 syarat');
+const thesisText = cooldownThesisTelegramText(thesis);
+ok(thesisText.includes('1. Apa: ' + thesis.apa) && thesisText.includes('2. Kenapa: ' + thesis.kenapa)
+  && thesisText.includes('3. Pembatal: ' + thesis.pembatal) && thesisText.includes('4. Kapan cut: ' + thesis.kapanCut),
+  'teks telegram tesis 4 syarat utuh');
+ok(cooldownOutcomeText('tp').includes('terbukti') && cooldownOutcomeText('sl').includes('batal')
+  && cooldownOutcomeText('time_stop').includes('kedaluwarsa'), 'ringkasan outcome tesis per alasan exit');
 
 // Runner terpisah: discovery + scan + entry + journal di root temp,
 // kas pullback tidak disentuh (tidak ada file pullback sama sekali).
@@ -113,6 +119,10 @@ ok(scan.signals === 1 && runner.book.positions.length === 1, 'runner entry 1 pos
 ok(Math.abs(runner.book.cashSol - (1 - 0.1005)) < 1e-9, 'kas cooldown sendiri berkurang entry+fee');
 ok(notices.some((t) => t.startsWith('[nixon-cooldown] SINYAL')), 'label telegram cooldown sinyal');
 ok(notices.some((t) => t.startsWith('[nixon-cooldown] ENTRY')), 'label telegram cooldown entry');
+const entryNotice = notices.find((t) => t.startsWith('[nixon-cooldown] ENTRY'));
+ok(entryNotice.includes('Tesis (4 syarat):') && entryNotice.includes('1. Apa:') && entryNotice.includes('2. Kenapa:')
+  && entryNotice.includes('3. Pembatal:') && entryNotice.includes('4. Kapan cut:'),
+  'notifikasi ENTRY telegram memuat tesis 4 syarat');
 for (const f of ['cooldown-watch.json', 'cooldown-positions.json', 'cooldown-trades.jsonl', 'cooldown-state.json', 'cooldown-journal.jsonl']) {
   ok(fs.existsSync(path.join(root, 'data', f)), `file ${f}`);
 }
@@ -124,6 +134,12 @@ const scan2 = await runner.scanOnce();
 ok(scan2.signals === 0 && runner.book.positions.length === 1, 'dedupe episode ATH');
 const st = runner.getState();
 ok(st.cashSol === runner.book.cashSol && st.watched === 1 && st.journal.length === 1, 'state cooldown');
+// Exit: ringkasan hasil tesis ikut terkirim ke Telegram.
+runner.book.positions[0].entryPrice = 20; // harga batch tetap 40 -> TP
+await runner.monitorPositions();
+const exitNotice = notices.find((t) => t.startsWith('[nixon-cooldown] EXIT'));
+ok(exitNotice && exitNotice.includes('Hasil tesis: Tesis cooldown terbukti'), 'notifikasi EXIT telegram memuat hasil tesis');
+ok(runner.book.positions.length === 0, 'posisi cooldown tutup di TP');
 // Mini App + Telegram menampilkan seksi cooldown terpisah.
 const body = renderBody({ paper: {}, cooldown: st });
 ok(body.includes('Play ke-2 cooldown') && body.includes('Journal tesis cooldown'), 'miniapp seksi cooldown');
