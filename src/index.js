@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const loadJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
 const saveJson = (f, d) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(d, null, 1)); };
 
-const state = { status: 'mulai', lastRunAt: null, watched: 0, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, paper: null };
+const state = { status: 'mulai', lastRunAt: null, updatedAt: null, watched: 0, youngestWatchedMin: null, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, funnel: null, lastCycle: null, paper: null };
 const book = loadJson(POSITIONS_FILE, null) || { cashSol: cfg.pullback_capital_sol ?? 1, positions: [], nextId: 1 };
 const pstate = loadJson(STATE_FILE, { nextGeckoPage: 1, episodes: {}, coverage: {} });
 pstate.episodes ||= {};
@@ -55,6 +55,27 @@ function refreshPaper() {
     positions: book.positions.map((p) => ({ ...p, triggers: pullbackTriggers(p, cfg) })),
     stats: pullbackStats(trades), history: trades.slice(-20).reverse(),
   };
+  state.updatedAt = Date.now();
+}
+// Funnel fase watchlist dari coverage tersimpan — dihitung ulang tiap
+// watchlist berubah (siklus candle DAN polling new_pools antar-siklus)
+// agar angka Mini App live, bukan hanya berubah tiap siklus 5 menit.
+function computeFunnel(watched) {
+  const phaseCount = { tracking: 0, waiting: 0, signal: 0, invalid: 0, passed: 0, belum_dicek: 0 };
+  for (const w of watched) {
+    const ph = pstate.coverage[w.mint]?.phase;
+    phaseCount[ph in phaseCount ? ph : 'belum_dicek']++;
+  }
+  return phaseCount;
+}
+function syncWatchState(watched) {
+  state.watched = watched.length;
+  state.youngestWatchedMin = watched.length
+    ? Math.min(...watched.map((t) => (t.ageDays ?? 9) * 1440)) : null;
+  state.funnel = computeFunnel(watched);
+  state.lastWaiting = state.funnel.waiting;
+  state.updatedAt = Date.now();
+  return state.funnel;
 }
 
 async function getJson(url) {
@@ -361,20 +382,20 @@ async function runOnce() {
     ? `${Math.min(...waitingAgesBefore).toFixed(1)}-${Math.max(...waitingAgesBefore).toFixed(1)} jam` : '-';
   const freshChecked = candidates.filter((t) => t.ageDays != null && t.ageDays * 24 <= (cfg.pullback_fresh_age_hours ?? 2)).length;
   state.status = 'online'; state.lastRunAt = Date.now();
-  state.watched = watched.length; state.lastChecked = candidates.length; state.lastSignals = signals;
-  state.lastWaiting = waitingTotal;
+  state.lastChecked = candidates.length; state.lastSignals = signals;
   state.lastCheckedAgeHours = checkedAges.length ? [Math.min(...checkedAges), Math.max(...checkedAges)] : null;
-  refreshPaper();
-  const youngestWatchedMin = watched.length
-    ? Math.min(...watched.map((t) => (t.ageDays ?? 9) * 1440)) : null;
-  // Funnel fase watchlist sesudah siklus: di mana token berhenti.
-  const phaseCount = { tracking: 0, waiting: 0, signal: 0, invalid: 0, passed: 0, belum_dicek: 0 };
-  for (const w of watched) {
-    const ph = pstate.coverage[w.mint]?.phase;
-    phaseCount[ph in phaseCount ? ph : 'belum_dicek']++;
-  }
+  // Funnel + waiting SESUDAH siklus (dulu lastWaiting = hitungan sebelum
+  // cek candle, jadi selalu telat satu siklus) -> state Mini App live.
+  const phaseCount = syncWatchState(watched);
+  const youngestWatchedMin = state.youngestWatchedMin;
   const funnel = Object.entries(phaseCount).map(([k, v]) => `${k} ${v}`).join(', ');
   const durationSec = ((Date.now() - cycleStart) / 1000).toFixed(0);
+  state.lastCycle = {
+    checked: candidates.length, signals, waitingChecked, waitingBefore: waitingTotal,
+    passedNew, expired, candleFailed, candleEmpty, candleSkipped,
+    durationSec: Number(durationSec), at: Date.now(),
+  };
+  refreshPaper();
   console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar (termuda ${youngestWatchedMin != null ? youngestWatchedMin.toFixed(1) + ' menit' : '-'}), ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
   console.log(`[nixon-pullback] funnel: ${funnel}; passed baru ${passedNew}, expired ${expired}, candle gagal ${candleFailed}/${candidates.length}, candle kosong ${candleEmpty}, candle dilewati ${candleSkipped}, durasi siklus ${durationSec} dtk`);
   return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked, passedNew, expired, candleFailed, candleEmpty, candleSkipped };
@@ -424,6 +445,7 @@ if (ONCE) {
 
 console.log(`[nixon-pullback] mulai: satu play pullback pasca-migrasi, zona -${cfg.pullback_zone_min_pct}..-${cfg.pullback_zone_max_pct}% ATH beku, rasio >${cfg.pullback_ratio_min}, TP +${cfg.pullback_tp_pct}%, SL -${cfg.pullback_sl_pct}%, time-stop ${cfg.pullback_time_stop_hours} jam, size ${cfg.pullback_size_sol} SOL maks ${cfg.pullback_max_positions}, exit-watch ${exitWatchSec} detik, kas ${book.cashSol.toFixed(4)} SOL, posisi terbuka ${book.positions.length}`);
 refreshPaper();
+syncWatchState(loadWatch()); // angka awal Mini App dari watchlist persisten, bukan 0
 startMiniApp({ port: cfg.miniapp_port ?? 8788, getState: () => state });
 startTelegramBot({
   token: process.env.TELEGRAM_BOT_TOKEN, chatId: process.env.TELEGRAM_CHAT_ID,
@@ -447,8 +469,12 @@ async function newPoolsLoop() {
   try {
     const r = await discoverNewPools({ state: pstate, cfg, fetchJson: geckoJson });
     saveState();
+    // Selalu merge (juga saat 0 pool: entri kedaluwarsa terbuang) dan
+    // sinkronkan state — dulu hanya file watchlist yang berubah, angka
+    // Mini App (watched/waiting/funnel) beku sampai siklus candle berikut.
+    const watched = mergeWatch([...r.pools.values()]);
+    syncWatchState(watched);
     if (r.pools.size) {
-      const watched = mergeWatch([...r.pools.values()]);
       const youngest = r.youngestMin != null ? `, termuda ${r.youngestMin.toFixed(1)} menit` : '';
       console.log(`[nixon-pullback] new_pools halaman ${r.fetched.join(',')}: ${r.pools.size} pumpswap${youngest}, watchlist ${watched.length}`);
     } else {
