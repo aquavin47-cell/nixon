@@ -28,9 +28,17 @@ caveat survivorship, bukan ekspektasi live):
    panggilan Gecko; discovery tidak menunggu backoff (poll berikut),
    candle menunggu maks 15 detik. Log discovery menyebut sumber +
    umur token termuda.
-   Watchlist persisten
-   token PumpSwap umur ≤6 jam (dihitung dari waktu buat pair, bukan
-   terakhir terlihat), maks 120 termuda.
+   Watchlist persisten universe TERFILTER token PumpSwap umur ≤6 jam
+   (dihitung dari waktu buat pair, bukan terakhir terlihat), maks 60:
+   admission MC ≥$20K pada umur ≥10 menit dinilai dari MC refresh
+   (discovery/enrich DexScreener terbaru), token <10 menit provisional
+   (tidak ditolak dini; menyeberang 10 menit wajib refresh MC dulu —
+   pending tidak dicek candle dan tidak dibuang dari MC basi).
+   Sekali admitted tetap admitted walau MC koreksi turun. Cap 60
+   melindungi waiting/mendekati-zona dari eviksi, terminal
+   (invalid/passed) terbuang duluan. Label universe terfilter +
+   hitungan admitted/provisional tampil di log siklus, log new_pools,
+   dan Mini App. Ini filter cakupan, bukan parameter strategi.
 2. Loop cepat sejajar batas candle 5 menit (+20 detik) agar entry segera
    sesudah close — entry telat 10 menit membunuh edge di backtest.
    Cek candle jalan SEBELUM discovery siklus itu (watchlist persisten +
@@ -42,14 +50,14 @@ caveat survivorship, bukan ekspektasi live):
    satu-satu dengan entry `runOnce` agar tidak tabrakan tulis.
 3. ATH episode pertama dibekukan saat pullback ≥25% (low ≤75% ATH).
 4. Sinyal: close candle 5m masuk zona −40 s.d. −60% dari ATH beku DAN
-   rasio up/down-volume kumulatif sejak pullback −25% > 0,8 (mode tunggu:
+   rasio up/down-volume kumulatif sejak pullback −25% > 0,5 (config, mode tunggu:
    candle pertama di zona yang rasionya lolos). Rasio >1,2 dicatat di
    entry/exit/statistik untuk validasi lanjutan. Episode batal bila harga
    melewati ATH beku atau low tembus −80% sebelum sinyal. Sinyal lampau
    tidak dikejar; 1 trade per token per episode.
 5. Paper: kas 1 SOL, size 0,1 SOL, maks 3 posisi, TP +40%, SL −25%,
    time-stop 12 jam, fee simulasi 0,5%/sisi. Candle dicek maks
-   18 token/siklus dari watchlist 120: token fase `invalid`/`passed`
+   18 token/siklus dari watchlist terfilter maks 60: token fase `invalid`/`passed`
    keluar dari cek selamanya (episode selesai), lalu `waiting` yang
    close terakhirnya di zona, lalu token berkedalaman −25 s.d. −40%
    (mendekati zona, dari `coverage.depthPct` yang disimpan tiap cek),
@@ -62,9 +70,9 @@ caveat survivorship, bukan ekspektasi live):
    new_pools tumpang tindih dan retry 429; cek dipangkas 24→18,
    retry dihapus, pacing/backoff global di gerbang Gecko — 18 cek
    sukses lebih baik dari 24 dengan 10 gagal.)
-   Log siklus mencatat terpantau/dicek/waiting+umurnya/segar dicek/
+   Log siklus mencatat terpantau + label universe/admitted/provisional/dicek/waiting+umurnya/segar dicek/
    rentang umur dicek, plus baris funnel: hitungan fase watchlist,
-   passed baru, expired, candle gagal/dilewati, durasi siklus.
+   passed baru, expired, admission ditolak, candle gagal/dilewati, durasi siklus.
    Cache candle (sukses dan gagal) per batas 5 menit, limit 96
    candle; gagal 429 tidak menggeser rotasi dan menghentikan sisa
    cek siklus itu. `athMcUsd` aproksimasi

@@ -40,7 +40,7 @@ export function renderBody(state = {}) {
       ${stat('Win rate', stats.winRatePct != null ? `${num(stats.winRatePct, 0)}%` : '—')}
       ${stat('Expectancy', stats.expectancyPct != null ? `${signed(stats.expectancyPct, 2)}%` : '—', 'per trade', cls(stats.expectancyPct))}
       ${stat('Posisi terbuka', positions.length)}
-      ${stat('Token dipantau', state.watched ?? 0, state.youngestWatchedMin != null ? `termuda ${num(state.youngestWatchedMin, 1)} menit` : '')}
+      ${stat('Token dipantau', state.watched ?? 0, `${esc(state.universeLabel || 'universe terfilter MC≥$20K@10m (provisional <10m), cap 60')} · admitted ${state.admitted ?? '—'} · provisional ${state.provisional ?? '—'}${state.youngestWatchedMin != null ? ` · termuda ${num(state.youngestWatchedMin, 1)} menit` : ''}`)}
       ${stat('Waiting', waiting, `${state.lastChecked ?? 0} dicek candle · ${state.lastSignals ?? 0} sinyal siklus ini`)}
       ${stat('Belum dicek', funnel.belum_dicek ?? '—', `tracking ${funnel.tracking ?? '—'} · invalid ${funnel.invalid ?? '—'} · passed ${funnel.passed ?? '—'}`)}
       ${stat('Candle gagal', cyc.candleFailed != null ? `${cyc.candleFailed}/${cyc.checked ?? state.lastChecked ?? 0}` : '—', cyc.candleFailed != null ? `kosong ${cyc.candleEmpty ?? 0} · dilewati ${cyc.candleSkipped ?? 0} · siklus ${cyc.durationSec ?? '—'} dtk` : '')}
@@ -64,7 +64,7 @@ export function renderBody(state = {}) {
 <span class="live">${esc(state.status || 'live')}</span></header>
 ${grid}
 <h2 class="sec">Posisi paper (${positions.length} terbuka)</h2>
-${posCards || empty('Tidak ada posisi terbuka.<br>Sinyal close 5m di zona −40/60% + rasio &gt;0,8 dibuka otomatis.')}
+${posCards || empty('Tidak ada posisi terbuka.<br>Sinyal close 5m di zona −40/60% + rasio &gt;0,5 dibuka otomatis.')}
 <h2 class="sec">Riwayat paper</h2>
 ${hist ? `<section class="card" style="padding:4px 14px"><table>${hist}</table></section>` : empty('Belum ada trade paper.')}
 <p class="note">Paper-forward saja, tanpa uang asli. Bukan sinyal beli.<br>Validasi rasio &gt;1,2: ${stats.ratioGtRecordClosed ?? 0} trade tutup${stats.ratioGtRecordExpectancyPct != null ? ` · expectancy ${signed(stats.ratioGtRecordExpectancyPct, 2)}%` : ''}.</p>`;

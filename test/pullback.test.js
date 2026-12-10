@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { analyzeEpisode, upDownRatio, closedCandles, openPullbackPosition, evaluatePullbackExit, applyPullbackExit, pullbackStats, approxAthMcUsd, selectCandleChecks, fetchCandles5mResult } from '../src/pullback.js';
 import { createGeckoGate } from '../src/gecko.js';
-import { parseGeckoPools, worthWatching, discoverNewPools } from '../src/discovery.js';
+import { parseGeckoPools, worthWatching, discoverNewPools, admissionStatus, mergeWatchEntries, universeLabel } from '../src/discovery.js';
 import { routeUpdate, extractCA, formatCaReport, pollingBackoffMs, describeError } from '../src/telegram.js';
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 const cfg = {};
@@ -220,5 +220,41 @@ ok(describeError(netErr) === 'fetch failed (ECONNRESET)', 'sebab fetch failed ta
   let calls = 0;
   const r = await discoverNewPools({ state: {}, cfg: {}, fetchJson: async () => { calls++; return { data: [] }; }, sleepFn: async () => {}, now: npNow, cacheOnly: true });
   ok(calls === 0 && r.cached && r.fetched.join() === 'cache', 'new_pools cacheOnly tanpa fetch');
+}
+
+// --- admission universe terfilter (2026-12-10: cap 60, MC>=$20K@>=10m,
+// provisional <10m, cek candle tetap 18; rasio strategi tidak berubah) ---
+{
+  const acfg = { pullback_max_watched: 60, pullback_admission_min_mc_usd: 20000, pullback_admission_min_age_min: 10 };
+  ok(admissionStatus({ ageDays: min(5), mcUsd: 8000 }, acfg) === 'provisional', 'admission: <10m MC kecil provisional');
+  ok(admissionStatus({ ageDays: min(5), mcUsd: 25000 }, acfg) === 'admitted', 'admission: <10m MC cukup admitted');
+  ok(admissionStatus({ ageDays: min(10), mcUsd: 20000 }, acfg) === 'admitted', 'admission: >=10m MC=20K admitted');
+  ok(admissionStatus({ ageDays: min(30), mcUsd: 19999 }, acfg) === null, 'admission: >=10m MC<20K ditolak');
+  ok(universeLabel(acfg).includes('terfilter') && universeLabel(acfg).includes('cap 60'), 'label universe terfilter cap 60');
+  const nowA = Date.parse('2026-12-10T06:00:00Z');
+  const mkTok = (mint, ageMin, mcUsd) => ({ mint, pairAddress: 'P'+mint, name: mint, symbol: mint, venue: 'pumpswap', mcUsd, priceUsd: 0.001, volumeH24Usd: 1000, pairCreatedAt: nowA - ageMin*60000, ageDays: min(ageMin) });
+  // provisional menyeberang 10m tanpa data segar: pending, tidak dibuang MC basi
+  let r = mergeWatchEntries({ Prov: { ...mkTok('Prov', 12, 8000), admission: 'provisional', lastSeen: nowA - 7*60000 } }, [], acfg, nowA, {});
+  ok(r.entries.length === 1 && r.entries[0].admissionPending === true && r.pendingRefresh === 1, 'provisional menyeberang 10m pending refresh, bukan dibuang');
+  // MC refresh <20K -> keluar universe; refresh >=20K -> admitted
+  r = mergeWatchEntries({ Prov: { ...mkTok('Prov', 12, 8000), admission: 'provisional', lastSeen: nowA - 7*60000 } }, [mkTok('Prov', 12, 15000)], acfg, nowA, {});
+  ok(r.entries.length === 0 && r.admissionRejected === 1, 'refresh MC<20K pada >=10m ditolak');
+  r = mergeWatchEntries({ Prov: { ...mkTok('Prov', 12, 8000), admission: 'provisional', lastSeen: nowA - 7*60000 } }, [mkTok('Prov', 12, 30000)], acfg, nowA, {});
+  ok(r.entries.length === 1 && r.entries[0].admission === 'admitted' && r.entries[0].mcUsd === 30000, 'refresh MC>=20K admitted');
+  // sekali admitted, MC turun (koreksi ke zona) tidak mengusir
+  r = mergeWatchEntries({ Adm: { ...mkTok('Adm', 30, 50000), admission: 'admitted', lastSeen: nowA } }, [mkTok('Adm', 35, 12000)], acfg, nowA, {});
+  ok(r.entries.length === 1 && r.entries[0].admission === 'admitted', 'admitted tetap walau MC turun');
+  // token baru >=10m MC kecil tidak masuk; provisional baru masuk
+  r = mergeWatchEntries({}, [mkTok('SmallOld', 60, 5000), mkTok('Young', 3, 5000), mkTok('BigOld', 60, 50000)], acfg, nowA, {});
+  ok(r.entries.map((e) => e.mint).sort().join() === 'BigOld,Young' && r.admitted === 1 && r.provisional === 1, 'admission token masuk + hitungan admitted/provisional');
+  // cap 60: waiting tua dilindungi, terminal terbuang duluan
+  const many = {}; const covMany = {};
+  for (let i = 0; i < 70; i++) { const m = 'T'+i; many[m] = { ...mkTok(m, 20 + i, 50000), admission: 'admitted', lastSeen: nowA }; }
+  many.WaitOld = { ...mkTok('WaitOld', 300, 50000), admission: 'admitted', lastSeen: nowA };
+  many.DeadYoung = { ...mkTok('DeadYoung', 15, 50000), admission: 'admitted', lastSeen: nowA };
+  covMany.WaitOld = { phase: 'waiting', depthPct: 50, lastCandleCheckAt: nowA };
+  covMany.DeadYoung = { phase: 'invalid', depthPct: 90, lastCandleCheckAt: nowA };
+  r = mergeWatchEntries(many, [], acfg, nowA, covMany);
+  ok(r.entries.length === 60 && r.entries.some((e) => e.mint === 'WaitOld') && !r.entries.some((e) => e.mint === 'DeadYoung'), 'cap 60: waiting dilindungi, terminal terbuang');
 }
 console.log(`pullback ${n} check PASS`);

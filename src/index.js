@@ -3,12 +3,12 @@
 // loop cepat sejajar batas candle 5 menit agar entry segera sesudah close
 // (telat <5 menit; telat 10 menit membunuh edge di backtest).
 // Sinyal: ATH episode pertama beku saat pullback >=25%, close 5m di zona
-// -40..-60% ATH beku + rasio up/down-volume sejak pullback >0,8.
+// -40..-60% ATH beku + rasio up/down-volume sejak pullback >0,5 (config).
 // TP +40%, SL -25%, time-stop 12 jam, size 0,1 SOL, maks 3, kas 1 SOL.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverGecko, discoverNewPools, worthWatching } from './discovery.js';
+import { discoverGecko, discoverNewPools, mergeWatchEntries, universeLabel } from './discovery.js';
 import { geckoFetchJson } from './gecko.js';
 import {
   analyzeEpisode, closedCandles, fetchCandles5m, fetchCandles5mResult, openPullbackPosition, selectCandleChecks,
@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const loadJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
 const saveJson = (f, d) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(d, null, 1)); };
 
-const state = { status: 'mulai', lastRunAt: null, updatedAt: null, watched: 0, youngestWatchedMin: null, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, funnel: null, lastCycle: null, paper: null };
+const state = { status: 'mulai', lastRunAt: null, updatedAt: null, watched: 0, admitted: 0, provisional: 0, pendingRefresh: 0, universeLabel: universeLabel(cfg), youngestWatchedMin: null, lastChecked: 0, lastSignals: 0, lastWaiting: 0, lastCheckedAgeHours: null, funnel: null, lastCycle: null, paper: null };
 const book = loadJson(POSITIONS_FILE, null) || { cashSol: cfg.pullback_capital_sol ?? 1, positions: [], nextId: 1 };
 const pstate = loadJson(STATE_FILE, { nextGeckoPage: 1, episodes: {}, coverage: {} });
 pstate.episodes ||= {};
@@ -70,6 +70,10 @@ function computeFunnel(watched) {
 }
 function syncWatchState(watched) {
   state.watched = watched.length;
+  state.admitted = watched.filter((t) => t.admission === 'admitted').length;
+  state.provisional = watched.length - state.admitted;
+  state.pendingRefresh = watched.filter((t) => t.admissionPending).length;
+  state.universeLabel = universeLabel(cfg);
   state.youngestWatchedMin = watched.length
     ? Math.min(...watched.map((t) => (t.ageDays ?? 9) * 1440)) : null;
   state.funnel = computeFunnel(watched);
@@ -168,39 +172,18 @@ async function enrich(mints) {
   return out;
 }
 
-// Watchlist persisten token migrasi segar; entri tua dibuang menurut
-// umur pair SEBENARNYA (bukan lastSeen — bug lama: token tua bertahan
-// 48 jam sejak terakhir terlihat dan cap volume mengusir token segar).
+// Watchlist persisten universe TERFILTER (cap 60, admission MC>=$20K
+// pada umur >=10 menit dari MC refresh, provisional <10 menit; lihat
+// mergeWatchEntries di discovery.js). Cek candle tetap 18/siklus.
 function mergeWatch(tokens) {
   const watch = loadJson(WATCH_FILE, {});
-  const now = Date.now();
-  const maxAgeH = cfg.pullback_max_age_hours ?? 6;
-  const createdOf = (w) => w.pairCreatedAt
-    ?? (w.ageDays != null && w.lastSeen ? w.lastSeen - w.ageDays * 86400e3 : null);
-  for (const t of tokens) {
-    if (t.venue !== 'pumpswap' || !worthWatching(t, cfg)) continue;
-    watch[t.mint] = { ...t, lastSeen: now };
-  }
-  let expired = 0;
-  for (const mint of Object.keys(watch)) {
-    const w = watch[mint];
-    const created = createdOf(w);
-    if (created == null || now - created > maxAgeH * 3600e3) { delete watch[mint]; expired++; continue; }
-    // Umur selalu dihitung ulang dari waktu buat pair.
-    w.pairCreatedAt = created;
-    w.ageDays = (now - created) / 86400e3;
-  }
-  const cap = cfg.pullback_max_watched ?? 120;
-  // Cap: termuda dulu — episode pullback hidup di jam pertama.
-  const sorted = Object.entries(watch)
-    .sort((a, b) => (a[1].ageDays ?? 9) - (b[1].ageDays ?? 9)
-      || (b[1].volumeH24Usd || 0) - (a[1].volumeH24Usd || 0));
-  expired += Math.max(0, sorted.length - cap);
-  const entries = sorted.slice(0, cap);
-  const pruned = Object.fromEntries(entries);
-  saveJson(WATCH_FILE, pruned);
-  const out = entries.map(([, v]) => v);
-  out.expired = expired; // untuk log funnel siklus
+  const r = mergeWatchEntries(watch, tokens, cfg, Date.now(), pstate.coverage);
+  saveJson(WATCH_FILE, Object.fromEntries(r.entries.map((w) => [w.mint, w])));
+  const out = r.entries;
+  out.expired = r.expired; // untuk log funnel siklus
+  out.admissionRejected = r.admissionRejected;
+  out.admitted = r.admitted; out.provisional = r.provisional;
+  out.pendingRefresh = r.pendingRefresh;
   return out;
 }
 // Watchlist tersimpan, umur dihitung ulang + yang kedaluwarsa dibuang.
@@ -265,13 +248,29 @@ async function runOnce() {
   // Bootstrap: watchlist kosong (start pertama) -> discovery dulu.
   let watched = loadWatch();
   let expired = watched.expired || 0;
+  let admissionRejected = watched.admissionRejected || 0;
   let bootstrapped = false;
   if (!watched.length) {
     const disc = await discoverMints();
     const fresh = await enrich(disc.mints);
     watched = mergeWatch([...disc.newPools, ...fresh]);
     expired += watched.expired || 0;
+    admissionRejected += watched.admissionRejected || 0;
     bootstrapped = true;
+  }
+  // MC refresh admission: provisional yang menyeberang 10 menit wajib
+  // dinilai dari MC segar (DexScreener batch, bukan kuota Gecko)
+  // sebelum cek candle — MC>=$20K admitted, di bawahnya keluar
+  // universe. Gagal refresh -> tetap pending, tidak dicek siklus ini,
+  // dicoba lagi siklus berikut (tidak dibuang dari MC basi).
+  const pending = watched.filter((t) => t.admissionPending);
+  if (pending.length) {
+    const refreshed = await enrich(new Set(pending.map((t) => t.mint)));
+    if (refreshed.length) {
+      watched = mergeWatch(refreshed);
+      expired += watched.expired || 0;
+      admissionRejected += watched.admissionRejected || 0;
+    }
   }
   const byMint = new Map(watched.map((t) => [t.mint, t]));
 
@@ -282,7 +281,12 @@ async function runOnce() {
   // dengan 10 gagal: kuota Gecko
   // dipusatkan ke token yang episodenya mungkin memberi sinyal.
   const openMints = new Set(book.positions.map((p) => p.mint));
-  const eligible = watched.filter((t) => t.pairAddress && !openMints.has(t.mint));
+  // Universe terfilter saja yang dicek: admitted, plus provisional
+  // <10 menit (pengecualian mendekati-zona di selectCandleChecks).
+  // Pending refresh admission tidak dicek sampai MC segarnya dinilai.
+  const eligible = watched.filter((t) => t.pairAddress && !openMints.has(t.mint)
+    && !t.admissionPending
+    && (t.admission === 'admitted' || (t.ageDays != null && t.ageDays * 1440 < (cfg.pullback_admission_min_age_min ?? 10))));
   const candidates = selectCandleChecks(eligible, pstate.coverage, cfg.pullback_max_candle_checks_per_cycle ?? 18, cfg);
   const waitingBefore = eligible.filter((t) => pstate.coverage[t.mint]?.phase === 'waiting');
   const waitingTotal = waitingBefore.length;
@@ -364,6 +368,7 @@ async function runOnce() {
     // data DexScreener (lebih kaya) menimpa bila ada.
     watched = mergeWatch([...disc.newPools, ...fresh]);
     expired += watched.expired || 0;
+    admissionRejected += watched.admissionRejected || 0;
     for (const t of fresh) byMint.set(t.mint, t);
     for (const w of watched) if (!byMint.has(w.mint)) byMint.set(w.mint, w);
   }
@@ -392,13 +397,13 @@ async function runOnce() {
   const durationSec = ((Date.now() - cycleStart) / 1000).toFixed(0);
   state.lastCycle = {
     checked: candidates.length, signals, waitingChecked, waitingBefore: waitingTotal,
-    passedNew, expired, candleFailed, candleEmpty, candleSkipped,
+    passedNew, expired, admissionRejected, candleFailed, candleEmpty, candleSkipped,
     durationSec: Number(durationSec), at: Date.now(),
   };
   refreshPaper();
-  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar (termuda ${youngestWatchedMin != null ? youngestWatchedMin.toFixed(1) + ' menit' : '-'}), ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
-  console.log(`[nixon-pullback] funnel: ${funnel}; passed baru ${passedNew}, expired ${expired}, candle gagal ${candleFailed}/${candidates.length}, candle kosong ${candleEmpty}, candle dilewati ${candleSkipped}, durasi siklus ${durationSec} dtk`);
-  return { watched: watched.length, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked, passedNew, expired, candleFailed, candleEmpty, candleSkipped };
+  console.log(`[nixon-pullback] dipantau ${watched.length} token migrasi segar [${universeLabel(cfg)}; admitted ${state.admitted}, provisional ${state.provisional}] (termuda ${youngestWatchedMin != null ? youngestWatchedMin.toFixed(1) + ' menit' : '-'}), ${candidates.length} dicek candle 5m (waiting ${waitingChecked}/${waitingTotal} umur ${waitingAgeRange}, segar dicek ${freshChecked}, umur dicek ${ageRange}), ${signals} sinyal, posisi terbuka ${book.positions.length}, kas ${book.cashSol.toFixed(4)} SOL`);
+  console.log(`[nixon-pullback] funnel: ${funnel}; passed baru ${passedNew}, expired ${expired}, admission ditolak ${admissionRejected}, candle gagal ${candleFailed}/${candidates.length}, candle kosong ${candleEmpty}, candle dilewati ${candleSkipped}, durasi siklus ${durationSec} dtk`);
+  return { watched: watched.length, admitted: state.admitted, provisional: state.provisional, checked: candidates.length, signals, waiting: waitingTotal, waitingChecked, passedNew, expired, admissionRejected, candleFailed, candleEmpty, candleSkipped };
 }
 
 async function checkCA(ca) {
@@ -443,7 +448,7 @@ if (ONCE) {
   process.exit(0);
 }
 
-console.log(`[nixon-pullback] mulai: satu play pullback pasca-migrasi, zona -${cfg.pullback_zone_min_pct}..-${cfg.pullback_zone_max_pct}% ATH beku, rasio >${cfg.pullback_ratio_min}, TP +${cfg.pullback_tp_pct}%, SL -${cfg.pullback_sl_pct}%, time-stop ${cfg.pullback_time_stop_hours} jam, size ${cfg.pullback_size_sol} SOL maks ${cfg.pullback_max_positions}, exit-watch ${exitWatchSec} detik, kas ${book.cashSol.toFixed(4)} SOL, posisi terbuka ${book.positions.length}`);
+console.log(`[nixon-pullback] mulai: satu play pullback pasca-migrasi, ${universeLabel(cfg)}, cek candle maks ${cfg.pullback_max_candle_checks_per_cycle ?? 18}/siklus, zona -${cfg.pullback_zone_min_pct}..-${cfg.pullback_zone_max_pct}% ATH beku, rasio >${cfg.pullback_ratio_min}, TP +${cfg.pullback_tp_pct}%, SL -${cfg.pullback_sl_pct}%, time-stop ${cfg.pullback_time_stop_hours} jam, size ${cfg.pullback_size_sol} SOL maks ${cfg.pullback_max_positions}, exit-watch ${exitWatchSec} detik, kas ${book.cashSol.toFixed(4)} SOL, posisi terbuka ${book.positions.length}`);
 refreshPaper();
 syncWatchState(loadWatch()); // angka awal Mini App dari watchlist persisten, bukan 0
 startMiniApp({ port: cfg.miniapp_port ?? 8788, getState: () => state });
@@ -476,7 +481,7 @@ async function newPoolsLoop() {
     syncWatchState(watched);
     if (r.pools.size) {
       const youngest = r.youngestMin != null ? `, termuda ${r.youngestMin.toFixed(1)} menit` : '';
-      console.log(`[nixon-pullback] new_pools halaman ${r.fetched.join(',')}: ${r.pools.size} pumpswap${youngest}, watchlist ${watched.length}`);
+      console.log(`[nixon-pullback] new_pools halaman ${r.fetched.join(',')}: ${r.pools.size} pumpswap${youngest}, watchlist ${watched.length} [${universeLabel(cfg)}; admitted ${watched.admitted ?? '?'}, provisional ${watched.provisional ?? '?'}]`);
     } else {
       console.log(`[nixon-pullback] new_pools halaman ${r.fetched.join(',')}: 0 pumpswap`);
     }

@@ -37,13 +37,119 @@ export function worthWatching(pool, cfg = {}) {
   return true;
 }
 
+// Admission universe terfilter (rekomendasi cakupan 2026-12-10:
+// watchlist 120 dengan belum_dicek 53-61, cek candle tetap 18/siklus):
+// token umur <10 menit PROVISIONAL (MC belum terbentuk, jangan ditolak
+// dini); pada umur >=10 menit hanya ADMITTED bila MC >= $20K, dinilai
+// dari MC hasil refresh (discovery/enrich terbaru), bukan MC basi saat
+// pertama terlihat. Sekali admitted tetap admitted (admission, bukan
+// filter MC berjalan — token yang koreksi ke zona memang MC-nya turun).
+// Ini filter universe/cakupan, BUKAN parameter strategi: zona, rasio
+// >0,5, TP/SL tidak berubah.
+export function admissionStatus(pool, cfg = {}) {
+  const minMc = cfg.pullback_admission_min_mc_usd ?? 20000;
+  const minAgeMin = cfg.pullback_admission_min_age_min ?? 10;
+  if (pool.ageDays == null || !(pool.mcUsd > 0)) return null;
+  const ageMin = pool.ageDays * 1440;
+  if (ageMin < minAgeMin) return pool.mcUsd >= minMc ? 'admitted' : 'provisional';
+  return pool.mcUsd >= minMc ? 'admitted' : null;
+}
+export function universeLabel(cfg = {}) {
+  const minMc = cfg.pullback_admission_min_mc_usd ?? 20000;
+  const minAgeMin = cfg.pullback_admission_min_age_min ?? 10;
+  const cap = cfg.pullback_max_watched ?? 60;
+  return `universe terfilter MC≥$${Math.round(minMc / 1000)}K@${minAgeMin}m (provisional <${minAgeMin}m), cap ${cap}`;
+}
+
+// Gabung watchlist persisten + token masuk (MC segar) -> entri terpilih.
+// Murni (tanpa fs) agar bisa diuji. Aturan:
+// - umur dihitung dari waktu buat pair; >maxAge jam kedaluwarsa.
+// - token masuk dinilai admissionStatus dari MC segarnya; ditolak
+//   (umur >=10m & MC <$20K) -> tidak masuk / entri lama dibuang.
+// - entri provisional lama yang menyeberang 10m TANPA data segar di
+//   panggilan ini TIDAK dibuang dari MC basi: ditandai
+//   admissionPending agar pemanggil me-refresh MC-nya (DexScreener)
+//   lalu merge lagi; selama pending tidak dicek candle.
+// - cap (default 60): waiting & mendekati/di zona dilindungi dari
+//   eviksi, lalu admitted, lalu provisional, terminal
+//   (invalid/passed) paling dulu terbuang; di dalam grup termuda dulu.
+export function mergeWatchEntries(existing = {}, incoming = [], cfg = {}, now = Date.now(), coverage = {}) {
+  const maxAgeH = cfg.pullback_max_age_hours ?? 6;
+  const minAgeMin = cfg.pullback_admission_min_age_min ?? 10;
+  const cap = cfg.pullback_max_watched ?? 60;
+  const watch = { ...existing };
+  const refreshed = new Set();
+  let admissionRejected = 0;
+  const createdOf = (w) => w.pairCreatedAt
+    ?? (w.ageDays != null && w.lastSeen ? w.lastSeen - w.ageDays * 86400e3 : null);
+  for (const t of incoming) {
+    if (t.venue !== 'pumpswap' || !worthWatching(t, cfg)) continue;
+    refreshed.add(t.mint);
+    const prev = watch[t.mint];
+    if (prev?.admission === 'admitted') {
+      watch[t.mint] = { ...prev, ...t, admission: 'admitted', admissionPending: false, mcUpdatedAt: now, lastSeen: now };
+      continue;
+    }
+    const status = admissionStatus(t, cfg);
+    if (!status) {
+      if (prev) delete watch[t.mint];
+      admissionRejected++;
+      continue;
+    }
+    watch[t.mint] = { ...prev, ...t, admission: status, admissionPending: false, mcUpdatedAt: now, lastSeen: now };
+  }
+  let expired = 0;
+  for (const mint of Object.keys(watch)) {
+    const w = watch[mint];
+    const created = createdOf(w);
+    if (created == null || now - created > maxAgeH * 3600e3) { delete watch[mint]; expired++; continue; }
+    w.pairCreatedAt = created;
+    w.ageDays = (now - created) / 86400e3;
+    if (w.admission === 'admitted') { w.admissionPending = false; continue; }
+    if (refreshed.has(mint)) continue; // baru dinilai dari MC segar di atas
+    // Entri lama/legacy tanpa data segar panggilan ini.
+    if (w.ageDays * 1440 < minAgeMin) {
+      w.admission = admissionStatus(w, cfg) || 'provisional';
+      w.admissionPending = false;
+    } else if ((w.mcUsd || 0) >= (cfg.pullback_admission_min_mc_usd ?? 20000) && !w.admission) {
+      w.admission = 'admitted'; // legacy: sudah di universe dgn MC cukup
+      w.admissionPending = false;
+    } else {
+      w.admission = 'provisional';
+      w.admissionPending = true; // wajib refresh MC sebelum diputuskan
+    }
+  }
+  const group = (w) => {
+    const cov = coverage[w.mint] || {};
+    if (cov.phase === 'invalid' || cov.phase === 'passed') return 5;
+    if (cov.phase === 'waiting') return 0;
+    if (cov.depthPct != null && cov.depthPct >= (cfg.pullback_freeze_pct ?? 25)
+      && cov.depthPct <= (cfg.pullback_zone_max_pct ?? 60)) return 1;
+    if (w.admission === 'admitted') return cov.lastCandleCheckAt ? 2 : 3;
+    return 4; // provisional / pending refresh
+  };
+  const sorted = Object.values(watch).sort((a, b) =>
+    group(a) - group(b) || (a.ageDays ?? 9) - (b.ageDays ?? 9)
+    || (b.volumeH24Usd || 0) - (a.volumeH24Usd || 0));
+  expired += Math.max(0, sorted.length - cap);
+  const entries = sorted.slice(0, cap);
+  return {
+    entries,
+    expired,
+    admissionRejected,
+    admitted: entries.filter((w) => w.admission === 'admitted').length,
+    provisional: entries.filter((w) => w.admission !== 'admitted').length,
+    pendingRefresh: entries.filter((w) => w.admissionPending).length,
+  };
+}
+
 // --- new_pools: sumber utama token migrasi sejak awal ---
 // Endpoint berisi semua dex (pump-fun bonding, meteora, dll), 20 pool/
 // halaman, urut terbaru. Pool PumpSwap = token baru migrasi.
 // Beban API (diagnosis 2026-12-10, candle gagal 10/24): 6 halaman/
 // poll tiap 150 dtk (dulu 10) — jendela pool-creation yang tercakup
-// ~2 menit dari interval 2,5 menit, cukup karena watchlist cap 120
-// sudah penuh dan sinyal median umur ~37 menit; panggilan hematnya
+// ~2 menit dari interval 2,5 menit, cukup karena watchlist cap 60
+// terfilter sudah penuh dan sinyal median umur ~37 menit; panggilan hematnya
 // dialihkan ke cek candle waiting/jendela 10-120 menit. Polling
 // antar-siklus adalah SATU-SATUNYA penarik new_pools: discovery
 // siklus memakai cacheOnly agar tidak menarik 6 halaman lagi.
