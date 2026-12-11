@@ -80,6 +80,7 @@ ok(pos.athMcUsd === 100000, 'ATH MC aproksimasi');
 ok(evaluateCooldownExit(pos, 80, 1000000, cfg)?.type === 'tp', 'TP +100%');
 ok(evaluateCooldownExit(pos, 24, 1000000, cfg)?.type === 'sl', 'SL -40%');
 ok(evaluateCooldownExit(pos, 41, 1000000 + 120 * 3600e3, cfg)?.type === 'time_stop', 'TS 120j');
+ok(evaluateCooldownExit(pos, null, 1000000 + 120 * 3600e3, cfg)?.valuationStatus === 'mark_fallback', 'quote gagal cooldown: TS mark_fallback');
 const exit = applyCooldownExit(pos, { type: 'tp' }, 80, 80000, 2000000, cfg);
 ok(Math.abs(exit.pnlPct - 98.5) < 0.01, `TP bersih fee 1%: ${exit.pnlPct}`);
 ok(cooldownStats([exit]).closed === 1, 'statistik cooldown');

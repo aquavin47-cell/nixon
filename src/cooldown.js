@@ -180,7 +180,11 @@ export function cooldownTriggers(pos, cfg) {
   };
 }
 export function evaluateCooldownExit(pos, price, now, cfg) {
-  if (!price) return null;
+  // Quote gagal TIDAK melewatkan evaluasi exit (Kaiser): time-stop
+  // tetap jalan dinilai mark_fallback harga terakhir; TP/SL butuh
+  // quote segar, tidak dipicu harga basi.
+  if (!price) return now - pos.entryAt >= (cfg.cooldown_time_stop_hours ?? 120) * 3600e3
+    ? { type: 'time_stop', valuationStatus: 'mark_fallback' } : null;
   if (price >= pos.entryPrice * (1 + (cfg.cooldown_tp_pct ?? 100) / 100)) return { type: 'tp' };
   if (price <= pos.entryPrice * (1 - (cfg.cooldown_sl_pct ?? 40) / 100)) return { type: 'sl' };
   if (now - pos.entryAt >= (cfg.cooldown_time_stop_hours ?? 120) * 3600e3) return { type: 'time_stop' };
@@ -194,6 +198,7 @@ export function applyCooldownExit(pos, action, price, mcUsd, now, cfg) {
     name: pos.name, symbol: pos.symbol, reason: action.type,
     price, mcUsd, athMcUsd: pos.athMcUsd ?? null, entryMcUsd: pos.entryMcUsd ?? null,
     pnlSol, pnlPct: (pnlSol / pos.sizeSol) * 100,
+    fillModel: 'mark_price_fee_model_not_executable_quote', valuationStatus: action.valuationStatus || 'live_quote',
     proceedsSol: proceeds, closed: true,
     totalPnlSol: pnlSol, totalPnlPct: (pnlSol / pos.sizeSol) * 100,
     depthPct: pos.signal?.depthPct ?? null,
@@ -337,13 +342,22 @@ export function createCooldownRunner(deps) {
     let byMint = new Map();
     try {
       for (const t of await fetchTokensBatch(book.positions.map((p) => p.mint), expected)) byMint.set(t.mint, t);
-    } catch (e) { log(`${COOLDOWN_LABEL} monitor batch gagal: ${e.message}`); return 0; }
+    } catch (e) { log(`${COOLDOWN_LABEL} monitor batch gagal: ${e.message} — evaluasi exit lanjut mark_fallback`); }
     const notices = await withLock(() => {
       const out = [];
       const now = Date.now();
       for (const pos of [...book.positions]) {
         const t = byMint.get(pos.mint);
-        if (!t?.priceUsd) continue;
+        if (!t?.priceUsd) {
+          const action = evaluateCooldownExit(pos, null, now, cfg);
+          if (action && pos.lastPrice) {
+            const rec = applyCooldownExit(pos, action, pos.lastPrice, pos.lastMcUsd, now, cfg);
+            book.cashSol += rec.proceedsSol; appendJsonl(TRADES_FILE, rec);
+            book.positions = book.positions.filter((p) => p.id !== pos.id);
+            out.push(`${COOLDOWN_LABEL} EXIT ${pos.name} (${pos.symbol}) — time-stop (quote gagal, mark_fallback)\nPnL ${rec.pnlSol >= 0 ? '+' : ''}${rec.pnlSol.toFixed(4)} SOL\nCA: ${pos.mint}`);
+          }
+          continue;
+        }
         const guard = validateExitQuote(pos, t.priceUsd, cfg);
         if (!guard.ok) {
           if (pos.suspectExitPrice !== guard.suspectExitPrice) {

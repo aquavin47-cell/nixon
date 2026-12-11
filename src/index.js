@@ -119,13 +119,14 @@ const geckoJson = (url) => geckoFetchJson(url, { priority: 1, cfg, maxBackoffWai
 // siklus untuk cek candle). Bootstrap tetap menarik.
 async function discoverMints({ cacheOnlyNewPools = false } = {}) {
   const mints = new Set(); const sourceByMint = new Map();
-  const tag=(m,src)=>{mints.add(m); if(!sourceByMint.has(m))sourceByMint.set(m,new Set()); sourceByMint.get(m).add(src);};
+  const allowedSources = new Set(cfg.pullback_allowed_sources ?? ['new_pools','dexscreener','gecko']);
+  const tag=(m,src)=>{if(!allowedSources.has(src))return;mints.add(m); if(!sourceByMint.has(m))sourceByMint.set(m,new Set()); sourceByMint.get(m).add(src);};
   let dexCount = 0;
-  for (const url of [
+  for (const url of allowedSources.has('dexscreener') ? [
     'https://api.dexscreener.com/token-profiles/latest/v1',
     'https://api.dexscreener.com/token-boosts/top/v1',
     'https://api.dexscreener.com/token-boosts/latest/v1',
-  ]) {
+  ] : []) {
     try { for (const p of await getJson(url)) if (p.chainId === 'solana' && p.tokenAddress) { tag(p.tokenAddress,'dexscreener'); dexCount++; } }
     catch (e) { console.log(`[nixon-pullback] discovery dexscreener gagal: ${e.message}`); }
     await sleep(300);
@@ -231,7 +232,16 @@ async function monitorPositions(byMint = new Map()) {
     const now = Date.now();
     for (const pos of [...book.positions]) {
       const t = byMint.get(pos.mint);
-      if (!t?.priceUsd) continue;
+      if (!t?.priceUsd) {
+        const action = evaluatePullbackExit(pos, null, now, cfg);
+        if (action && pos.lastPrice) {
+          const rec = applyPullbackExit(pos, action, pos.lastPrice, pos.lastMcUsd, now, cfg);
+          book.cashSol += rec.proceedsSol; logTrade(rec);
+          book.positions = book.positions.filter((p) => p.id !== pos.id);
+          out.push(`[nixon-pullback] EXIT ${pos.name} (${pos.symbol}) — time-stop (quote gagal, mark_fallback harga terakhir)\nPnL ${rec.pnlSol >= 0 ? '+' : ''}${rec.pnlSol.toFixed(4)} SOL\nCA: ${pos.mint}`);
+        }
+        continue;
+      }
       // Guard lonjakan mustahil: quote >10x harga entry ditahan satu
       // putaran exit-watch; hanya exit bila cek berikut mengonfirmasi
       // harga sekelas. Glitch skala sesaat tidak menyentuh kas.
@@ -404,7 +414,7 @@ async function runOnce() {
       book.cashSol -= entryCostSol(pos, cfg);
       book.positions.push(pos);
       pstate.episodes[t.mint].action = 'entry'; saveState(); saveBook();
-      logTrade({ event: 'entry', play: 'pullback', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol, price, mcUsd: pos.entryMcUsd, athMcUsd: pos.athMcUsd, sizeSol: pos.sizeSol, depthPct: ep.depthPct, ratio: ep.ratio, ratioInfinite: ep.ratioInfinite, ratioGtRecord: ep.ratioGtRecord, at: pos.entryAt });
+      logTrade({ event: 'entry', play: 'pullback', positionId: pos.id, mint: pos.mint, name: pos.name, symbol: pos.symbol, price, mcUsd: pos.entryMcUsd, athMcUsd: pos.athMcUsd, sizeSol: pos.sizeSol, depthPct: ep.depthPct, ratio: ep.ratio, ratioInfinite: ep.ratioInfinite, ratioGtRecord: ep.ratioGtRecord, at: pos.entryAt, fillModel: 'mark_price_fee_model_not_executable_quote' });
       refreshPaper();
       return pos;
     });

@@ -41,7 +41,21 @@ export function createGeckoGate({ fetchImpl = fetch, sleepFn = sleep, nowFn = Da
           item.reject(e);
           continue;
         }
+        // Deadline antrean (pelajaran Kaiser): job basi ditolak cepat,
+        // satu 429/antrean macet tidak membekukan semua pemanggil.
+        if (now - item.enqueuedAt > item.deadlineMs) {
+          queue.shift();
+          const e = new Error(`queue_deadline gecko ${item.deadlineMs}ms`);
+          e.status = 408; e.queueDeadline = true;
+          item.reject(e); continue;
+        }
         const wait = Math.max(nextDispatchAt, backoffUntil) - now;
+        if (wait > item.deadlineMs - (now - item.enqueuedAt)) {
+          queue.shift();
+          const e = new Error(`queue_deadline gecko ${item.deadlineMs}ms (tunggu ${wait}ms)`);
+          e.status = 408; e.queueDeadline = true;
+          item.reject(e); continue;
+        }
         if (wait > 0) await sleepFn(wait);
         queue.shift();
         nextDispatchAt = nowFn() + item.minGapMs;
@@ -78,10 +92,12 @@ export function createGeckoGate({ fetchImpl = fetch, sleepFn = sleep, nowFn = Da
   }
 
   let seq = 0;
-  function fetchJson(url, { priority = 1, cfg = {}, maxBackoffWaitMs = 0 } = {}) {
+  function fetchJson(url, { priority = 1, cfg = {}, maxBackoffWaitMs = 0, deadlineMs = null } = {}) {
     return new Promise((resolve, reject) => {
       queue.push({
         url, priority, resolve, reject, seq: seq++, maxBackoffWaitMs,
+        enqueuedAt: nowFn(),
+        deadlineMs: deadlineMs ?? cfg.pullback_gecko_queue_deadline_ms ?? 45000,
         minGapMs: cfg.pullback_gecko_min_gap_ms ?? 5000,
         backoffBaseMs: cfg.pullback_gecko_backoff_base_ms ?? 30000,
       });

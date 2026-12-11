@@ -42,6 +42,8 @@ const pos = openPullbackPosition({ id: 1, token, signal: ep, price: 50, now: 100
 ok(evaluatePullbackExit(pos, 70, 2000, cfg).type === 'tp', 'TP +40');
 ok(evaluatePullbackExit(pos, 37.5, 2000, cfg).type === 'sl', 'SL -25');
 ok(evaluatePullbackExit(pos, 50, 1000 + 12 * 3600e3, cfg).type === 'time_stop', 'time-stop');
+ok(evaluatePullbackExit(pos, null, 1000 + 12 * 3600e3, cfg)?.valuationStatus === 'mark_fallback', 'quote gagal: time-stop tetap dievaluasi mark_fallback');
+ok(evaluatePullbackExit(pos, null, 2000, cfg) === null, 'quote gagal sebelum TS: TP/SL tidak dipicu harga basi');
 const rec = applyPullbackExit(pos, { type: 'tp' }, 70, 70000, 3000, cfg);
 ok(Math.abs(rec.pnlPct - 38.8) < 0.01, 'PnL TP fee 0,5%/sisi = +38,8%');
 const stats = pullbackStats([rec]);
@@ -201,6 +203,13 @@ ok(describeError(netErr) === 'fetch failed (ECONNRESET)', 'sebab fetch failed ta
   vt += 46000;
   await gate.fetchJson('c', { priority: 0, cfg: cfgG }).catch(() => {});
   ok(calls === 2, 'sesudah backoff lewat dispatch jalan lagi');
+}
+{ // deadline antrean: job menunggu pacing melewati deadline ditolak 408
+  let vt=0; const gate=createGeckoGate({nowFn:()=>vt,sleepFn:async ms=>{vt+=ms},fetchImpl:async()=>({ok:true,status:200,headers:{get:()=>null},json:async()=>({})})});
+  const cfgG={pullback_gecko_min_gap_ms:60000};
+  const p1=gate.fetchJson('a',{priority:0,cfg:cfgG});
+  await gate.fetchJson('b',{priority:0,cfg:cfgG,deadlineMs:1000}).catch(e=>ok(e.status===408&&e.queueDeadline,'antrean melewati deadline ditolak cepat'));
+  await p1;
 }
 // Candle: satu percobaan tanpa retry, gagal di-cache per batas 5 menit.
 {

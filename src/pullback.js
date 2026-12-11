@@ -311,7 +311,11 @@ export function pullbackTriggers(pos, cfg) {
   };
 }
 export function evaluatePullbackExit(pos, price, now, cfg) {
-  if (!price) return null;
+  // Quote gagal TIDAK melewatkan evaluasi exit (Kaiser): time-stop
+  // tetap jalan dinilai mark_fallback harga terakhir; TP/SL butuh
+  // quote segar, tidak dipicu harga basi.
+  if (!price) return now - pos.entryAt >= (cfg.pullback_time_stop_hours ?? 12) * 3600e3
+    ? { type: 'time_stop', valuationStatus: 'mark_fallback' } : null;
   if (price >= pos.entryPrice * (1 + (cfg.pullback_tp_pct ?? 40) / 100)) return { type: 'tp' };
   if (price <= pos.entryPrice * (1 - (cfg.pullback_sl_pct ?? 25) / 100)) return { type: 'sl' };
   if (now - pos.entryAt >= (cfg.pullback_time_stop_hours ?? 12) * 3600e3) return { type: 'time_stop' };
@@ -325,6 +329,7 @@ export function applyPullbackExit(pos, action, price, mcUsd, now, cfg) {
     name: pos.name, symbol: pos.symbol, reason: action.type,
     price, mcUsd, athMcUsd: athMcUsdOf(pos), entryMcUsd: pos.entryMcUsd ?? null,
     pnlSol, pnlPct: (pnlSol / pos.sizeSol) * 100,
+    fillModel: 'mark_price_fee_model_not_executable_quote', valuationStatus: action.valuationStatus || 'live_quote',
     proceedsSol: proceeds, closed: true,
     totalPnlSol: pnlSol, totalPnlPct: (pnlSol / pos.sizeSol) * 100,
     ratio: pos.signal?.ratio ?? null, ratioGtRecord: !!pos.signal?.ratioGtRecord,
