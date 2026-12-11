@@ -74,6 +74,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(!r.canOpen('m2', 0.1).ok, 'posisi penuh ditolak');
   r.recordClose('m1', -0.2);
   ok(!r.canOpen('m2', 0.1).ok, 'batas rugi harian');
+  ok(new RiskGuard({}, () => false).cfg.dailyLossLimitSol === 0.2, 'default batas rugi harian 0,2 SOL');
   const r2 = new RiskGuard({}, () => kill);
   kill = true;
   ok(!r2.canOpen('m', 0.1).ok, 'kill switch memblokir');
@@ -92,7 +93,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
 {
   const logs = [];
   const eng = new LiveEngine({
-    cfg: { tier: 'ketat', sizeSol: 0.1, exitSec: 33 },
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 33 },
     env: {}, log: r => logs.push(r), enrichmentEnabled: false,
   });
   const mint = 'MintBurst1111111111111111111111111111111';
@@ -100,7 +101,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
     eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
   await eng.onSignal('longgar', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(eng.stats.candidates === 0, 'tier lain diabaikan');
-  await eng.onSignal('ketat', { mint, entryPriceSol: 1e-7, mcSol: 100 });
+  await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(eng.stats.orders === 1 && eng.positions.size === 1, 'order paper terbuka');
   const pos = eng.positions.get(mint); pos.openedAt -= 34000;
   eng.onTrade({ mint, owner: 'x', side: 'buy', sol: 1, priceSol: 1.1e-7 });

@@ -3,8 +3,8 @@
 // Play lama (pullback/cooldown) dihapus dari jalur aktif atas perintah
 // user 2026-12-11; modulnya stub kosong.
 // Streaming logsSubscribe pump.fun real-time (default), deteksi burst
-// buy sub-menit, kalibrasi 4 ambang + tier shadow entry awal 5 dtk dan
-// ketat+umur/MC (filter umur teramati/MC), konfirmasi aktivitas
+// buy sub-menit, kalibrasi 4 ambang + tier awal5 entry awal 5 dtk (live-readiness)
+// dan shadow ketat+umur/MC (filter umur teramati/MC), konfirmasi aktivitas
 // berlanjut anti-stale sebelum sinyal diterbitkan dari stream yang sama, paper exit
 // 33/60 detik, biaya pulang-pergi 3% (config).
 // Pump.fun: event trade didekode langsung dari log (tanpa fetch/429).
@@ -38,12 +38,12 @@ const TIERS = [
   { name: 'sedang', cfg: { windowSec: 15, minTrades15: 8, minNetBuySol15: 6, minBuyShare15: 0.9 } },
   { name: 'ketat', cfg: { windowSec: 15, minTrades15: 10, minNetBuySol15: 8, minBuyShare15: 0.9 } },
   { name: 'ARC', cfg: { windowSec: 15, minTrades15: 10, minNetBuySol15: 12, minBuyShare15: 1.0 } },
-  // Tier kelima SHADOW: entry awal jendela 5 dtk (sebelum burst penuh
+  // Tier awal5 (dipromosikan 2026-12-12 jadi live-readiness): entry awal jendela 5 dtk (sebelum burst penuh
   // 15 dtk, menghindari beli puncak) + filter umur teramati >=60 dtk
   // (bukan launch baru) dan MC 30-300 SOL. Dicatat terkontrol di
-  // kalibrasi/Mini App untuk dibandingkan dgn 4 tier lama; tanpa
-  // notifikasi Telegram, bukan aturan live.
-  ...(cfg.burst_early_tier ? [{ name: cfg.burst_early_tier.name || 'awal5-shadow', shadow: true, cfg: cfg.burst_early_tier }] : []),
+  // kalibrasi/Mini App untuk dibandingkan dgn 4 tier lama; kandidat
+  // order simulasi live-readiness, paper default.
+  ...(cfg.burst_early_tier ? [{ name: cfg.burst_early_tier.name || 'awal5', shadow: !!cfg.burst_early_tier.shadow, cfg: cfg.burst_early_tier }] : []),
   // Tier shadow ketat+umur/MC: ambang ketat 15 dtk yang sama, tapi
   // hanya token umur teramati >=60 dtk dan MC 30-300 SOL, untuk
   // menguji apakah membuang launch baru memotong ekor kiri (median).
@@ -264,7 +264,7 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC) + shadow awal5 (5dtk, umur>=60dtk, MC 30-300 SOL) + shadow ketat-umur (ketat 15dtk, umur>=60dtk, MC 30-300 SOL), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC) + awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL) + shadow ketat-umur (ketat 15dtk, umur>=60dtk, MC 30-300 SOL), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL`);

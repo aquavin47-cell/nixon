@@ -175,7 +175,7 @@ export class RiskGuard {
   constructor(cfg = {}, killCheck = () => false) {
     this.cfg = {
       sizeSol: 0.1, maxSizeSol: 0.25, maxOpenPositions: 3,
-      maxTradesPerDay: 50, dailyLossLimitSol: 0.5,
+      maxTradesPerDay: 50, dailyLossLimitSol: 0.2,
       maxConsecutiveLosses: 5, cooldownAfterLossesSec: 1800, ...cfg,
     };
     this.killCheck = killCheck;
@@ -316,7 +316,7 @@ export class Executor {
 export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
-      tier: 'ketat', sizeSol: 0.1, exitSec: 33, tpPct: null, slPct: null,
+      tier: 'awal5', sizeSol: 0.1, exitSec: 33, tpPct: null, slPct: null,
       roundTripCostPct: 3, enrichTimeoutMs: 1500, enrichCacheSec: 60,
       filters: {}, risk: {}, execution: {}, ...cfg,
     };

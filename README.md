@@ -17,14 +17,16 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
 - Deteksi burst buy jendela 15 detik, kalibrasi 4 ambang dari stream
   yang sama: longgar 5 trade/3 SOL/buy-share 0,8; sedang 8/6/0,9;
   ketat 10/8/0,9; ARC 10/12/1,0. Cooldown sinyal 120 detik per mint.
-- Tier kelima SHADOW `awal5-shadow` (config `burst_early_tier`): entry
+- Tier `awal5` (config `burst_early_tier`, dipromosikan 2026-12-12
+  jadi tier live-readiness menggantikan ketat sesudah sesi 2,48 jam
+  expectancy exit33 +1,53% n=820): entry
   awal jendela 5 detik (>=3 trade, net buy >=1,5 SOL, buy-share >=0,8)
   sebelum burst penuh 15 detik, filter umur teramati >=60 detik sejak
   pertama terlihat di stream sesi ini (bukan launch baru; batas bawah
   umur token) dan MC 30-300 SOL (harga x suplai 1 miliar). Dicatat
   terkontrol di kalibrasi/Mini App (kandidat, tertolak umur/MC, sinyal,
   WR/expectancy exit 33/60 + varian TP/SL) untuk dibandingkan dgn 4
-  tier lama; tanpa notifikasi Telegram, bukan aturan live.
+  tier lama; kandidat order simulasi live-readiness, paper default.
 - Tier SHADOW `ketat-umur-shadow` (config `burst_ketat_age_tier`):
   ambang ketat 15 detik yang sama (10 trade/8 SOL/buy-share 0,9)
   ditambah filter umur teramati >=60 detik dan MC 30-300 SOL, untuk
@@ -59,12 +61,12 @@ Paper default. Live dormant, hanya user yang flip (lihat bawah).
 
 
 ## Mini App investor
-Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier shadow awal5 dan ketat-umur, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
+Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier awal5 dan shadow ketat-umur, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
 
 ## Kesiapan live (sekali jalan, dormant)
 Semua kebutuhan live sudah terpasang supaya tidak test ulang, tapi
 **paper adalah default mutlak**. Mesin order (`src/live.js`) menilai
-sinyal tier terpilih (config `burst_live.tier`, default `ketat`) saja:
+sinyal tier terpilih (config `burst_live.tier`, default `awal5`) saja:
 - Filter gratis sebelum order: RugCheck publik tanpa key (holders
   dilonggarkan untuk token fresh: di bawah 30 terindeks = unverified,
   bukan hard-reject; top10/largest hanya dinilai bila holders >=30
@@ -77,7 +79,7 @@ sinyal tier terpilih (config `burst_live.tier`, default `ketat`) saja:
   Enrichment async cache 60 detik, timeout 1,5 detik, tidak memblokir
   stream; delay keputusan tercatat di log.
 - Risk guard: size 0,1 SOL (maks 0,25), maks 3 posisi, 1 posisi/mint,
-  maks 50 trade/hari, batas rugi harian 0,5 SOL (hari WIB), cooldown
+  maks 50 trade/hari, batas rugi harian 0,2 SOL (hari WIB; modal acuan 0,5 SOL), cooldown
   30 menit sesudah 5 rugi beruntun.
 - Kill switch: `NIXON_KILL_SWITCH=1` di .env ATAU file `data/KILL`
   di VPS — memblokir entry baru, exit tetap jalan.

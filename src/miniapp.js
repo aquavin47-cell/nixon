@@ -31,7 +31,7 @@ svg{width:100%;height:64px;display:block;margin-top:10px}
 </style></head><body><main class="wrap">
 <section class="hero"><div class="eyebrow">Solana · Pump.fun / PumpSwap · Streaming</div>
 <h1>NIXON <span>BURST</span></h1>
-<p class="sub">Deteksi ledakan beli sub-menit secara real-time, dikalibrasi pada empat ambang plus tier shadow entry awal 5 detik dan ketat+umur/MC, dengan konfirmasi aktivitas berlanjut anti-stale dari stream yang sama. Setiap sinyal dinilai dengan exit paper 33 dan 60 detik sesudah biaya pulang-pergi.</p>
+<p class="sub">Deteksi ledakan beli sub-menit secara real-time, dikalibrasi pada empat ambang plus tier awal5 entry awal 5 detik (live-readiness) dan shadow ketat+umur/MC, dengan konfirmasi aktivitas berlanjut anti-stale dari stream yang sama. Setiap sinyal dinilai dengan exit paper 33 dan 60 detik sesudah biaya pulang-pergi.</p>
 <span class="badge">PAPER TRADING — bukan live, bukan janji profit</span>
 <p class="s"><span class="live">Live feed</span> · diperbarui tiap 15 detik · <span id="updated"></span></p></section>
 <section class="grid" id="kpis"></section>

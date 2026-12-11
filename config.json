@@ -45,8 +45,8 @@
     }
   ],
   "burst_early_tier": {
-    "name": "awal5-shadow",
-    "shadow": true,
+    "name": "awal5",
+    "shadow": false,
     "windowSec": 5,
     "minTrades": 3,
     "minNetBuySol": 1.5,
@@ -56,7 +56,7 @@
     "maxMcSol": 300
   },
   "burst_live": {
-    "tier": "ketat",
+    "tier": "awal5",
     "sizeSol": 0.1,
     "exitSec": 33,
     "tpPct": null,
@@ -79,7 +79,7 @@
       "maxSizeSol": 0.25,
       "maxOpenPositions": 3,
       "maxTradesPerDay": 50,
-      "dailyLossLimitSol": 0.5,
+      "dailyLossLimitSol": 0.2,
       "maxConsecutiveLosses": 5,
       "cooldownAfterLossesSec": 1800
     },
