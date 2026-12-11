@@ -1,18 +1,19 @@
 // nixon — bot burst streaming. PAPER SAJA, tanpa wallet/live.
 // Play lama (pullback/cooldown) dihapus dari jalur aktif atas perintah
 // user 2026-12-11; modulnya stub kosong.
-// Streaming logsSubscribe pump.fun + PumpSwap real-time, deteksi burst
+// Streaming logsSubscribe pump.fun real-time (default), deteksi burst
 // buy sub-menit, kalibrasi 4 ambang dari stream yang sama, paper exit
 // 33/60 detik, biaya pulang-pergi 3% (config).
 // Pump.fun: event trade didekode langsung dari log (tanpa fetch/429).
-// PumpSwap: fetch getTransaction antrean LIFO, job basi >4dtk dibuang;
-// RPC publik kena 429 di sini — key Helius (env HELIUS_API_KEY dari
-// .env VPS, jangan di chat) menaikkan tangkapan PumpSwap.
+// PumpSwap fetch OPSIONAL (default mati demi CPU ringan): aktifkan
+// BURST_PUMPSWAP_FETCH=1 di .env VPS. Bila aktif, fetch getTransaction
+// antrean LIFO terbatas, job basi dibuang cepat; RPC publik kena 429
+// di jalur ini — key Helius menaikkan tangkapannya.
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade } from './burst-parse.js';
+import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
 import { parsePumpEvent } from './burst-event.js';
 import { renderMiniApp } from './miniapp.js';
@@ -41,7 +42,8 @@ const tiers = TIERS.map(t => ({
   book: new PaperBook({ sizeSol: cfg.burst_size_sol ?? 1, exitsSec: cfg.burst_exits_sec ?? [33, 60], roundTripCostPct: costPct }),
   signals: 0, mints: new Set(), lastSignalAt: null,
 }));
-const stats = { notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
+const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
+const stats = { pumpswapFetch: PUMPSWAP_FETCH, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
 const recentSignals = [];
 
 async function notify(text) {
@@ -83,7 +85,7 @@ function report(final = false) {
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   const out = {
     at: new Date().toISOString(), final, elapsedSec: +elapsedSec.toFixed(1),
-    endpoint: stats.endpoint, notifications: stats.notifications, tradesParsed: stats.trades,
+    endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, tradesParsed: stats.trades,
     fetched: stats.fetched, fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue,
     tiers: tiers.map(t => ({
       name: t.name, cfg: t.cfg, signals: t.signals, uniqueMints: t.mints.size,
@@ -106,7 +108,7 @@ function stateJson() {
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   return {
     play: 'burst-streaming', paper: true, startedAt: stats.startedAt, updatedAt: Date.now(),
-    endpoint: stats.endpoint, notifications: stats.notifications, trades: stats.trades,
+    endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
     fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt,
     tiers: tiers.map(t => ({
       name: t.name, cfg: t.cfg, signals: t.signals, uniqueMints: t.mints.size,
@@ -147,8 +149,7 @@ const endpoints = [
 ];
 let endpointIdx = 0, ws = null, reconnectMs = 1000, stopping = false;
 const queue = []; let inFlight = 0;
-const MAX_IN_FLIGHT = cfg.burst_max_in_flight ?? 8;
-const MAX_QUEUE = cfg.burst_max_queue ?? 400;
+const { maxInFlight: MAX_IN_FLIGHT, maxQueue: MAX_QUEUE, staleMs: FETCH_STALE_MS } = queueLimits(cfg);
 
 async function fetchTx(httpUrl, signature) {
   const r = await fetch(httpUrl, {
@@ -162,7 +163,7 @@ async function fetchTx(httpUrl, signature) {
 function pumpQueue() {
   while (inFlight < MAX_IN_FLIGHT && queue.length) {
     const job = queue.pop();
-    if (Date.now() - job.receivedAt > 4000) { stats.droppedQueue++; continue; }
+    if (Date.now() - job.receivedAt > FETCH_STALE_MS) { stats.droppedQueue++; continue; }
     inFlight++;
     (async () => {
       try {
@@ -181,12 +182,12 @@ function pumpQueue() {
 function connect() {
   const ep = endpoints[endpointIdx % endpoints.length];
   stats.endpoint = ep.name;
-  console.log(`[nixon-burst] connect ${ep.name} logsSubscribe pump.fun+PumpSwap`);
+  console.log(`[nixon-burst] connect ${ep.name} logsSubscribe ${PUMPSWAP_FETCH ? 'pump.fun+PumpSwap(fetch)' : 'pump.fun saja (decode log)'}`);
   ws = new WebSocket(ep.ws);
   let id = 1;
   ws.onopen = () => {
     reconnectMs = 1000;
-    for (const program of [PUMP_FUN, PUMP_SWAP])
+    for (const program of PUMPSWAP_FETCH ? [PUMP_FUN, PUMP_SWAP] : [PUMP_FUN])
       ws.send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'logsSubscribe', params: [{ mentions: [program] }, { commitment: 'processed' }] }));
   };
   ws.onmessage = ev => {
@@ -194,11 +195,12 @@ function connect() {
     const value = msg?.params?.result?.value;
     if (!value || value.err) return;
     stats.notifications++;
+    const pumpEv = parsePumpEvent(value.logs || [], value.signature);
+    if (pumpEv) { stats.classified++; processTrade(pumpEv); return; }
+    if (!PUMPSWAP_FETCH) return;
     const side = classifyLogs(value.logs || []);
     if (!side) return;
     stats.classified++;
-    const pumpEv = parsePumpEvent(value.logs || [], value.signature);
-    if (pumpEv) { processTrade(pumpEv); return; }
     if (queue.length >= MAX_QUEUE) { stats.droppedQueue++; return; }
     queue.push({ signature: value.signature, side, http: ep.http, receivedAt: Date.now() });
     pumpQueue();
@@ -235,7 +237,7 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC), exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 1} SOL, endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC), exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 1} SOL, endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
 startMiniApp(cfg.miniapp_port ?? 8788);
 setInterval(() => { for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: 'exit', tier: t.name, ...ex }); }, 5000);
 setInterval(() => report(false), (cfg.burst_report_sec ?? 600) * 1000);

@@ -4,6 +4,26 @@ export const PUMP_FUN = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 export const PUMP_SWAP = 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
 export const WSOL = 'So11111111111111111111111111111111111111112';
 
+// Default pump.fun saja (decode log, tanpa fetch) supaya CPU ringan.
+// PumpSwap fetch hanya bila env BURST_PUMPSWAP_FETCH=1/true/yes/on
+// atau config burst_pumpswap_fetch=true; env menang atas config.
+export function pumpswapFetchEnabled(env = {}, cfg = {}) {
+  const v = env.BURST_PUMPSWAP_FETCH;
+  if (v !== undefined && v !== '') return /^(1|true|yes|on)$/i.test(String(v).trim());
+  return cfg.burst_pumpswap_fetch === true;
+}
+
+// Batas antrean fetch PumpSwap, di-clamp supaya config longgar tidak
+// membengkakkan CPU/memori VPS kecil.
+export function queueLimits(cfg = {}) {
+  const clamp = (v, d, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(+v) ? +v : d));
+  return {
+    maxInFlight: clamp(cfg.burst_max_in_flight, 4, 1, 8),
+    maxQueue: clamp(cfg.burst_max_queue, 100, 10, 200),
+    staleMs: clamp(cfg.burst_fetch_stale_ms, 2000, 500, 4000),
+  };
+}
+
 export function classifyLogs(logs = []) {
   const text = logs.join('\n');
   if (/Instruction:\s*Buy/.test(text)) return 'buy';

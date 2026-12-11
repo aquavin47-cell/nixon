@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { classifyLogs, parseTrade } from '../src/burst-parse.js';
+import { classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from '../src/burst-parse.js';
 import { BurstDetector, PaperBook } from '../src/burst.js';
 
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
@@ -45,7 +45,15 @@ const book2 = new PaperBook();
 book2.openSignal({ mint: 'Z', at: 0, entryPriceSol: 1 });
 ok(book2.sweep(100000).every(e => e.stale), 'sweep stale');
 
-console.log(`burst-stream ${n} check PASS`);
+ok(pumpswapFetchEnabled({}, {}) === false, 'default pump.fun saja');
+ok(pumpswapFetchEnabled({ BURST_PUMPSWAP_FETCH: '1' }, {}) === true, 'env aktifkan pumpswap');
+ok(pumpswapFetchEnabled({ BURST_PUMPSWAP_FETCH: '0' }, { burst_pumpswap_fetch: true }) === false, 'env menang config');
+ok(pumpswapFetchEnabled({}, { burst_pumpswap_fetch: true }) === true, 'config aktifkan pumpswap');
+const ql = queueLimits({ burst_max_queue: 9999, burst_max_in_flight: 99, burst_fetch_stale_ms: 99999 });
+ok(ql.maxQueue === 200 && ql.maxInFlight === 8 && ql.staleMs === 4000, 'antrean di-clamp');
+const qd = queueLimits({});
+ok(qd.maxQueue === 100 && qd.maxInFlight === 4 && qd.staleMs === 2000, 'antrean default ketat');
+console.log('burst-stream ' + n + ' check PASS');
 
 import { parsePumpEvent } from '../src/burst-event.js';
 const ev = parsePumpEvent(['Program data: vdt/007mYe7k1lLLhK4zi72HjPmxyttJeSIAaK+a14txo502D4+Fz3H40wUAAAAAYW2GBZgAAAABc5jZze/w+Llip9nTGcBu56FZ6KFbFfmdlV8D8M+RJQwwyBtrAAAAAJ8JRi0QAAAAXuj+pF+lAQCfXSIxCQAAAF5Q7FjOpgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABfAAAAAAAAAHksDgAAAAAADTSKtBujRAVSUFqqFOT0vbH/nBAkRj4EV6jUGQn+8qQeAAAAAAAAANZ5BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEgAAAGJ1eV9leGFjdF9xdW90ZV9pbgAAAAAAAAAAAAAAAAAAAAAAiBMAAAAAAAA8FgcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHH40wUAAAAAnwlGLRAAAACfXSIxCQAAAB4AAAAAAAAA1nkEAAAAAADHiHEaAAAAAAAAAAAAAAAAAAAAAAAAAAA='], 'sig');

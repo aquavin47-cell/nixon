@@ -1,10 +1,15 @@
 {
-  "miniapp_port": 8788,
-  "burst_size_sol": 1,
-  "burst_exits_sec": [33, 60],
+  "burst_exits_sec": [
+    33,
+    60
+  ],
+  "burst_fetch_stale_ms": 2000,
+  "burst_max_in_flight": 4,
+  "burst_max_queue": 100,
+  "burst_pumpswap_fetch": false,
+  "burst_report_sec": 600,
   "burst_round_trip_cost_pct": 3,
   "burst_signal_cooldown_sec": 120,
-  "burst_report_sec": 600,
-  "burst_max_in_flight": 8,
-  "burst_max_queue": 400
+  "burst_size_sol": 1,
+  "miniapp_port": 8788
 }

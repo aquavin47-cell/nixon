@@ -6,11 +6,14 @@ perintah user; modul lamanya stub kosong karena snapshot push tidak
 bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
 
 ## Cara kerja
-- WebSocket `logsSubscribe` pump.fun + PumpSwap, semua token real-time.
+- WebSocket `logsSubscribe` pump.fun saja secara default (decode log, CPU ringan), semua token bonding curve real-time.
 - Pump.fun: event trade didekode langsung dari log (tanpa fetch, tanpa 429).
-- PumpSwap: `getTransaction` antrean LIFO, job basi >4 detik dibuang.
-  RPC publik kena 429 di jalur ini; `HELIUS_API_KEY` di `.env` VPS
-  (jangan lewat chat) menaikkan tangkapan PumpSwap.
+- PumpSwap fetch opsional, default mati: aktifkan `BURST_PUMPSWAP_FETCH=1`
+  di `.env` VPS (atau `burst_pumpswap_fetch: true` di config; env menang).
+  Bila aktif, `getTransaction` antrean LIFO terbatas (maks 100 antrean,
+  4 in-flight, job basi >2 detik dibuang; config di-clamp). RPC publik
+  kena 429 di jalur ini; `HELIUS_API_KEY` menaikkan tangkapannya.
+  Sinyal/hari mode default adalah batas bawah (bonding curve saja).
 - Deteksi burst buy jendela 15 detik, kalibrasi 4 ambang dari stream
   yang sama: longgar 5 trade/3 SOL/buy-share 0,8; sedang 8/6/0,9;
   ketat 10/8/0,9; ARC 10/12/1,0. Cooldown sinyal 120 detik per mint.
