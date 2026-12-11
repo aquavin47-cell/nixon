@@ -25,6 +25,16 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
   terkontrol di kalibrasi/Mini App (kandidat, tertolak umur/MC, sinyal,
   WR/expectancy exit 33/60 + varian TP/SL) untuk dibandingkan dgn 4
   tier lama; tanpa notifikasi Telegram, bukan aturan live.
+- Tier SHADOW `ketat-umur-shadow` (config `burst_ketat_age_tier`):
+  ambang ketat 15 detik yang sama (10 trade/8 SOL/buy-share 0,9)
+  ditambah filter umur teramati >=60 detik dan MC 30-300 SOL, untuk
+  menguji apakah membuang launch baru memotong ekor kiri. Shadow
+  murni, dicatat terkontrol berdampingan tier lain.
+- Anti-stale: sinyal semua tier hanya diterbitkan bila aktivitas
+  berlanjut sesudah trigger — minimal 2 trade tambahan dalam 3 detik
+  (config `burst_continuation`), minimal 1 buy dan net buy lanjutan
+  tidak negatif. Entry memakai harga trade konfirmasi; kandidat tanpa
+  lanjutan tertolak dan terhitung `rejectedNoContinuation`.
 - Paper exit 33 dan 60 detik, size 0,1 SOL, biaya pulang-pergi 3%.
   Tidak ada TP/SL utama (time-exit); varian TP/SL shadow
   (tp10/sl10, tp20/sl10, tp30/sl15, tp20/sl20, tp50/sl20, maks tahan 60 detik)
@@ -49,14 +59,16 @@ Paper default. Live dormant, hanya user yang flip (lihat bawah).
 
 
 ## Mini App investor
-Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier shadow awal5, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
+Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier shadow awal5 dan ketat-umur, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
 
 ## Kesiapan live (sekali jalan, dormant)
 Semua kebutuhan live sudah terpasang supaya tidak test ulang, tapi
 **paper adalah default mutlak**. Mesin order (`src/live.js`) menilai
 sinyal tier terpilih (config `burst_live.tier`, default `ketat`) saja:
 - Filter gratis sebelum order: RugCheck publik tanpa key (holders
-  >=100, top10 di luar pool <=30%, terbesar <=10%, dev <=1%, insider
+  dilonggarkan untuk token fresh: di bawah 30 terindeks = unverified,
+  bukan hard-reject; top10/largest hanya dinilai bila holders >=30
+  terindeks, top10 di luar pool <=30%, terbesar <=10%, dev <=1%, insider
   <=10%, mint/freeze authority renounced, score <=50, tidak rugged)
   + proksi stream jujur: bundler = konsentrasi top3 buyer <=0,6
   (bundler % ala GMGN tidak tersedia gratis), fee = volume teramati

@@ -3,8 +3,9 @@
 // Play lama (pullback/cooldown) dihapus dari jalur aktif atas perintah
 // user 2026-12-11; modulnya stub kosong.
 // Streaming logsSubscribe pump.fun real-time (default), deteksi burst
-// buy sub-menit, kalibrasi 4 ambang + tier kelima shadow entry awal 5 dtk
-// (filter umur teramati/MC) dari stream yang sama, paper exit
+// buy sub-menit, kalibrasi 4 ambang + tier shadow entry awal 5 dtk dan
+// ketat+umur/MC (filter umur teramati/MC), konfirmasi aktivitas
+// berlanjut anti-stale sebelum sinyal diterbitkan dari stream yang sama, paper exit
 // 33/60 detik, biaya pulang-pergi 3% (config).
 // Pump.fun: event trade didekode langsung dari log (tanpa fetch/429).
 // PumpSwap fetch OPSIONAL (default mati demi CPU ringan): aktifkan
@@ -43,11 +44,15 @@ const TIERS = [
   // kalibrasi/Mini App untuk dibandingkan dgn 4 tier lama; tanpa
   // notifikasi Telegram, bukan aturan live.
   ...(cfg.burst_early_tier ? [{ name: cfg.burst_early_tier.name || 'awal5-shadow', shadow: true, cfg: cfg.burst_early_tier }] : []),
+  // Tier shadow ketat+umur/MC: ambang ketat 15 dtk yang sama, tapi
+  // hanya token umur teramati >=60 dtk dan MC 30-300 SOL, untuk
+  // menguji apakah membuang launch baru memotong ekor kiri (median).
+  ...(cfg.burst_ketat_age_tier ? [{ name: cfg.burst_ketat_age_tier.name || 'ketat-umur-shadow', shadow: true, cfg: cfg.burst_ketat_age_tier }] : []),
 ];
 const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
   ...t,
-  det: new BurstDetector({ ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
+  det: new BurstDetector({ ...(cfg.burst_continuation || {}), ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
   book: new PaperBook({ sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
   signals: 0, mints: new Set(), lastSignalAt: null,
 }));
@@ -87,7 +92,7 @@ function processTrade(trade, receivedAt = Date.now()) {
     const sig = t.det.add(trade, now);
     if (sig) {
       t.signals++; t.mints.add(sig.mint); t.lastSignalAt = now;
-      const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, features: sig.features, latencyMs: now - receivedAt };
+      const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, triggerAt: sig.triggerAt, continuation: sig.continuation, features: sig.features, latencyMs: now - receivedAt };
       append('burst-signals.jsonl', rec);
       recentSignals.unshift(rec); recentSignals.length = Math.min(recentSignals.length, 20);
       t.book.openSignal(sig);
@@ -247,7 +252,7 @@ function connect() {
 if (DEMO) {
   const mint = 'DemoMint1111111111111111111111111111111111';
   const t0 = Date.now();
-  for (let i = 0; i < 12; i++)
+  for (let i = 0; i < 14; i++)
     processTrade({ mint, owner: `buyer${i}`, side: 'buy', sol: 1.1, tokens: 1e6, priceSol: 1.1e-6, signature: `demo${i}` }, t0);
   const arc = tiers.find(t => t.name === 'ARC');
   if (arc.signals !== 1) { console.error('DEMO FAIL sinyal ARC', arc.signals); process.exit(1); }
@@ -259,13 +264,13 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC) + tier shadow awal5 (5dtk, umur>=60dtk, MC 30-300 SOL), exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC) + shadow awal5 (5dtk, umur>=60dtk, MC 30-300 SOL) + shadow ketat-umur (ketat 15dtk, umur>=60dtk, MC 30-300 SOL), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL`);
 }
 startMiniApp(cfg.miniapp_port ?? 8788);
-setInterval(() => { live.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
+setInterval(() => { live.sweep(); for (const t of tiers) t.det.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
 setInterval(() => report(false), (cfg.burst_report_sec ?? 600) * 1000);
 connect();
 if (SMOKE) {

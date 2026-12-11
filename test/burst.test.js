@@ -22,7 +22,7 @@ ok(tr.side === 'buy' && tr.sol === 1 && tr.tokens === 1000000 && tr.priceSol ===
 
 const d = new BurstDetector();
 let sig = null;
-for (let i = 0; i < 6; i++) {
+for (let i = 0; i < 7; i++) {
   sig = d.add({ mint: 'M', owner: 'u' + i, side: 'buy', sol: 1, tokens: 1e6, priceSol: 1e-6 }, 1000 + i * 1000) || sig;
 }
 ok(sig && sig.features.w15.netBuySol >= 3 && sig.features.w15.buyShare === 1, 'burst terdeteksi');
@@ -77,14 +77,40 @@ for (let i = 0; i < 4; i++) esig = de.add({ mint: 'E', owner: 'u'+i, side: 'buy'
 ok(esig === null && de.filterStats.rejectedAge >= 1, 'shadow awal: launch baru tertolak umur');
 // sesudah 61 dtk, MC 100 SOL: lolos di jendela 5 dtk
 esig = null;
-for (let i = 0; i < 4; i++) esig = de.add({ mint: 'E', owner: 'v'+i, side: 'buy', sol: 0.6, tokens: 6e6, priceSol: 1e-7 }, 62000 + i*500) || esig;
+for (let i = 0; i < 5; i++) esig = de.add({ mint: 'E', owner: 'v'+i, side: 'buy', sol: 0.6, tokens: 6e6, priceSol: 1e-7 }, 62000 + i*500) || esig;
 ok(esig && esig.windowSec === 5 && esig.mcSol === 100 && esig.observedAgeSec >= 60 && de.filterStats.accepted === 1, 'shadow awal: lolos umur+MC jendela 5dtk');
+ok(esig.continuation && esig.continuation.trades >= 2 && esig.continuation.buys >= 1, 'sinyal hanya sesudah aktivitas berlanjut');
 // MC terlalu besar tertolak
 const de2 = new BurstDetector(earlyCfg);
 de2.add({ mint: 'F', owner: 'a', side: 'sell', sol: 0.1, tokens: 1, priceSol: 1e-6 }, 0);
 let fsig = null;
 for (let i = 0; i < 4; i++) fsig = de2.add({ mint: 'F', owner: 'u'+i, side: 'buy', sol: 0.6, tokens: 6e5, priceSol: 1e-6 }, 70000 + i*500) || fsig;
 ok(fsig === null && de2.filterStats.rejectedMcHigh >= 1, 'shadow awal: MC >300 SOL tertolak');
+// Anti-stale: burst berhenti sesudah trigger = tidak ada sinyal
+const dc = new BurstDetector();
+let csig = null;
+for (let i = 0; i < 5; i++) csig = dc.add({ mint: 'C', owner: 'u'+i, side: 'buy', sol: 1, tokens: 1e6, priceSol: 1e-6 }, 1000 + i*500) || csig;
+ok(csig === null && dc.filterStats.pendingContinuation === 1, 'trigger menunggu konfirmasi aktivitas');
+dc.sweep(1000 + 4*500 + 4000);
+ok(dc.filterStats.rejectedNoContinuation === 1 && dc.filterStats.accepted === 0, 'tanpa aktivitas berlanjut tertolak anti-stale');
+// Aktivitas berlanjut tapi sell mendominasi: belum konfirmasi
+const dc2 = new BurstDetector();
+let csig2 = null;
+for (let i = 0; i < 5; i++) csig2 = dc2.add({ mint: 'D', owner: 'u'+i, side: 'buy', sol: 1, tokens: 1e6, priceSol: 1e-6 }, 1000 + i*500) || csig2;
+csig2 = dc2.add({ mint: 'D', owner: 's1', side: 'sell', sol: 2, tokens: 2e6, priceSol: 1e-6 }, 3500) || csig2;
+csig2 = dc2.add({ mint: 'D', owner: 's2', side: 'sell', sol: 2, tokens: 2e6, priceSol: 1e-6 }, 4000) || csig2;
+ok(csig2 === null, 'lanjutan sell-dominan tidak konfirmasi');
+// Tier shadow ketat+umur/MC
+const ketatAgeCfg = { windowSec: 15, minTrades: 10, minNetBuySol: 8, minBuyShare: 0.9, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 };
+const dk = new BurstDetector(ketatAgeCfg);
+dk.add({ mint: 'K', owner: 'a', side: 'sell', sol: 0.1, tokens: 1e6, priceSol: 1e-7 }, 0);
+let ksig = null;
+for (let i = 0; i < 12; i++) ksig = dk.add({ mint: 'K', owner: 'u'+i, side: 'buy', sol: 1, tokens: 1e7, priceSol: 1e-7 }, 70000 + i*500) || ksig;
+ok(ksig && ksig.windowSec === 15 && ksig.mcSol === 100 && dk.filterStats.accepted === 1, 'shadow ketat-umur: lolos umur+MC ambang ketat');
+const dk2 = new BurstDetector(ketatAgeCfg);
+let ksig2 = null;
+for (let i = 0; i < 12; i++) ksig2 = dk2.add({ mint: 'K2', owner: 'u'+i, side: 'buy', sol: 1, tokens: 1e7, priceSol: 1e-7 }, 1000 + i*500) || ksig2;
+ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launch baru tertolak umur');
 console.log('burst-stream ' + n + ' check PASS');
 
 import { parsePumpEvent } from '../src/burst-event.js';

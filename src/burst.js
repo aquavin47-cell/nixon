@@ -7,7 +7,12 @@ export class BurstDetector {
       windowsSec: [5, 15, 30, 60],
       windowSec: 15,
       minTrades15: 5, minNetBuySol15: 3, minBuyShare15: 0.8,
-      cooldownSec: 120, ...cfg,
+      cooldownSec: 120,
+      // Anti-stale: sinyal hanya diterbitkan bila aktivitas berlanjut
+      // sesudah trigger (trade tambahan dalam jendela pendek, ada buy,
+      // net buy tidak negatif). Entry = harga trade konfirmasi.
+      continuationSec: 3, continuationMinTrades: 2,
+      continuationMinBuys: 1, continuationMinNetBuySol: 0, ...cfg,
     };
     // Nama generik untuk tier jendela lain (mis. shadow awal 5 dtk);
     // nama lama *15 tetap berlaku untuk 4 tier kalibrasi.
@@ -19,8 +24,9 @@ export class BurstDetector {
     this.lastSignal = new Map();
     // Pencatatan terkontrol kandidat yang tertolak filter umur/MC,
     // supaya tier shadow bisa dibandingkan adil dgn 4 tier lama.
-    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0 };
+    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 0, pendingContinuation: 0 };
     this.lastRejectCount = new Map();
+    this.pending = new Map(); // mint -> kandidat menunggu konfirmasi aktivitas
   }
   features(mint, now) {
     const arr = this.byMint.get(mint) || [];
@@ -40,6 +46,16 @@ export class BurstDetector {
     }
     return out;
   }
+  _expirePending(now) {
+    for (const [mint, cand] of this.pending) {
+      if (now - cand.triggerAt > this.cfg.continuationSec * 1000) {
+        this.pending.delete(mint);
+        this.filterStats.rejectedNoContinuation++;
+      }
+    }
+    this.filterStats.pendingContinuation = this.pending.size;
+  }
+  sweep(now = Date.now()) { this._expirePending(now); return this.filterStats; }
   add(trade, now = Date.now()) {
     const t = { ...trade, at: now };
     if (!this.firstSeen.has(t.mint)) this.firstSeen.set(t.mint, now);
@@ -47,6 +63,35 @@ export class BurstDetector {
     arr.push(t);
     while (arr.length && now - arr[0].at > 120000) arr.shift();
     this.byMint.set(t.mint, arr);
+    this._expirePending(now);
+    const cand = this.pending.get(t.mint);
+    if (cand && now > cand.triggerAt) {
+      cand.contTrades++;
+      if (t.side === 'buy') { cand.contBuys++; cand.contNetBuySol += t.sol || 0; }
+      else cand.contNetBuySol -= t.sol || 0;
+      const confirmed = cand.contTrades >= this.cfg.continuationMinTrades
+        && cand.contBuys >= this.cfg.continuationMinBuys
+        && cand.contNetBuySol >= this.cfg.continuationMinNetBuySol;
+      if (!confirmed) return null;
+      this.pending.delete(t.mint);
+      this.filterStats.pendingContinuation = this.pending.size;
+      this.filterStats.accepted++;
+      const mcSol = t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : cand.mcSol;
+      return {
+        mint: t.mint, at: now, triggerAt: cand.triggerAt,
+        entryPriceSol: t.priceSol || cand.entryPriceSol, trigger: cand.trigger,
+        features: cand.features, featuresConfirm: this.features(t.mint, now),
+        windowSec: this.cfg.windowSec,
+        observedAgeSec: +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1),
+        mcSol,
+        continuation: {
+          trades: cand.contTrades, buys: cand.contBuys,
+          netBuySol: +cand.contNetBuySol.toFixed(4),
+          delayMs: now - cand.triggerAt,
+        },
+      };
+    }
+    if (cand) return null; // trade se-timestamp dgn trigger, tunggu berikutnya
     if (t.side !== 'buy') return null;
     const f = this.features(t.mint, now);
     const w = f[`w${this.cfg.windowSec}`];
@@ -71,10 +116,21 @@ export class BurstDetector {
       if (this.cfg.minObservedAgeSec != null && observedAgeSec < this.cfg.minObservedAgeSec) { countReject('rejectedAge'); return null; }
       if (this.cfg.minMcSol != null && (mcSol == null || mcSol < this.cfg.minMcSol)) { countReject('rejectedMcLow'); return null; }
       if (this.cfg.maxMcSol != null && (mcSol == null || mcSol > this.cfg.maxMcSol)) { countReject('rejectedMcHigh'); return null; }
-      this.filterStats.candidates++; this.filterStats.accepted++;
+      this.filterStats.candidates++;
+    } else {
+      this.filterStats.candidates++;
     }
     this.lastSignal.set(t.mint, now);
-    return { mint: t.mint, at: now, entryPriceSol: t.priceSol, trigger: t, features: f, windowSec: this.cfg.windowSec, observedAgeSec, mcSol };
+    if (!(this.cfg.continuationSec > 0)) {
+      this.filterStats.accepted++;
+      return { mint: t.mint, at: now, triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f, windowSec: this.cfg.windowSec, observedAgeSec, mcSol, continuation: null };
+    }
+    this.pending.set(t.mint, {
+      triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f,
+      observedAgeSec, mcSol, contTrades: 0, contBuys: 0, contNetBuySol: 0,
+    });
+    this.filterStats.pendingContinuation = this.pending.size;
+    return null;
   }
 }
 

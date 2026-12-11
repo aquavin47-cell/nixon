@@ -123,7 +123,7 @@ export async function fetchRugCheck(mint, fetchFn = fetch, timeoutMs = 1500) {
 }
 
 export const DEFAULT_FILTERS = {
-  minHolders: 100, maxTop10Pct: 30, maxLargestPct: 10, maxDevPct: 1,
+  minHolders: 30, maxTop10Pct: 30, maxLargestPct: 10, maxDevPct: 1,
   maxInsiderPct: 10, maxTop3BuyerShare: 0.6, minFeeMcRatio: 0.002,
   maxScoreNormalised: 50, requireAuthoritiesRenounced: true,
 };
@@ -139,10 +139,18 @@ export function evaluateFilters(enrich, stream = {}, cfg = {}) {
   if (!enrich) unverified.push('rugcheck_tidak_tersedia');
   else {
     if (enrich.rugged) reasons.push('rugged');
-    if (!enrich.totalHolders) unverified.push('holders_belum_terindeks'); // 0 pada token fresh = data belum masuk, bukan fakta
-    else if (enrich.totalHolders < f.minHolders) reasons.push(`holders_${enrich.totalHolders}<${f.minHolders}`);
-    if (enrich.top10Pct > f.maxTop10Pct) reasons.push(`top10_${enrich.top10Pct}%>${f.maxTop10Pct}%`);
-    if (enrich.largestPct != null && enrich.largestPct > f.maxLargestPct) reasons.push(`largest_${enrich.largestPct}%>${f.maxLargestPct}%`);
+    // Holders token fresh sering belum terindeks RugCheck (0/rendah):
+    // dilonggarkan dari hard-reject >=100 menjadi unverified di bawah
+    // minHolders (default 30). Paper jalan berlabel unverified; live
+    // tetap fail-closed karena unverified ditolak di LiveEngine.
+    // Top10/largest hanya dinilai bila holders cukup terindeks,
+    // kalau tidak angkanya tidak mewakili distribusi sebenarnya.
+    const holdersIndexed = enrich.totalHolders >= f.minHolders;
+    if (!enrich.totalHolders) unverified.push('holders_belum_terindeks');
+    else if (!holdersIndexed) unverified.push(`holders_rendah_${enrich.totalHolders}<${f.minHolders}_belum_terindeks`);
+    if (holdersIndexed && enrich.top10Pct > f.maxTop10Pct) reasons.push(`top10_${enrich.top10Pct}%>${f.maxTop10Pct}%`);
+    if (holdersIndexed && enrich.largestPct != null && enrich.largestPct > f.maxLargestPct) reasons.push(`largest_${enrich.largestPct}%>${f.maxLargestPct}%`);
+    if (!holdersIndexed) unverified.push('top10_belum_terindeks');
     if (enrich.devPct == null) unverified.push('dev_pct');
     else if (enrich.devPct > f.maxDevPct) reasons.push(`dev_${enrich.devPct}%>${f.maxDevPct}%`);
     if (enrich.insiderPct > f.maxInsiderPct) reasons.push(`insider_${enrich.insiderPct}%>${f.maxInsiderPct}%`);

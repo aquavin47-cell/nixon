@@ -65,7 +65,7 @@
     "enrichTimeoutMs": 1500,
     "enrichCacheSec": 60,
     "filters": {
-      "minHolders": 100,
+      "minHolders": 30,
       "maxTop10Pct": 30,
       "maxLargestPct": 10,
       "maxDevPct": 1,
@@ -88,5 +88,22 @@
       "slippagePct": 15,
       "priorityFeeSol": 0.0005
     }
+  },
+  "burst_continuation": {
+    "continuationSec": 3,
+    "continuationMinTrades": 2,
+    "continuationMinBuys": 1,
+    "continuationMinNetBuySol": 0
+  },
+  "burst_ketat_age_tier": {
+    "name": "ketat-umur-shadow",
+    "shadow": true,
+    "windowSec": 15,
+    "minTrades": 10,
+    "minNetBuySol": 8,
+    "minBuyShare": 0.9,
+    "minObservedAgeSec": 60,
+    "minMcSol": 30,
+    "maxMcSol": 300
   }
 }

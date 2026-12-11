@@ -24,7 +24,7 @@ const html = renderMiniApp(state);
 assert.match(html, /NIXON/);
 assert.match(html, /PAPER TRADING/);
 assert.match(html, /bukan janji profit/);
-assert.match(html, /Kalibrasi ambang \+ shadow awal/);
+assert.match(html, /Kalibrasi ambang \+ shadow/);
 assert.match(html, /Sinyal live terbaru/);
 assert.match(html, /15000/);
 assert.match(html, /Pengungkapan risiko/);
