@@ -29,3 +29,7 @@ npm run smoke
 pm2 restart nixon --update-env
 ```
 Paper saja, tanpa wallet, bukan live trading.
+
+
+## Mini App investor
+Dashboard elegan mobile di port 8788: kalibrasi 4 ambang, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.

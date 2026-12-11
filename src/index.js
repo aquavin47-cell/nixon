@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
 import { parsePumpEvent } from './burst-event.js';
+import { renderMiniApp } from './miniapp.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -95,32 +96,44 @@ function report(final = false) {
   return out;
 }
 
+function curve(book, sec) {
+  let cum = 0;
+  return book.done.map(p => p.exits[sec]).filter(e => e && !e.stale)
+    .sort((a, b) => a.at - b.at)
+    .map(e => ({ at: e.at, pnl: +(cum += e.pnlSol).toFixed(6), netPct: e.netPct }));
+}
 function stateJson() {
+  const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   return {
     play: 'burst-streaming', paper: true, startedAt: stats.startedAt, updatedAt: Date.now(),
     endpoint: stats.endpoint, notifications: stats.notifications, trades: stats.trades,
     fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt,
-    tiers: tiers.map(t => ({ name: t.name, cfg: t.cfg, signals: t.signals, uniqueMints: t.mints.size, paper: t.book.stats(), open: t.book.open.length })),
+    tiers: tiers.map(t => ({
+      name: t.name, cfg: t.cfg, signals: t.signals, uniqueMints: t.mints.size,
+      signalsPerDay: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
+      paper: t.book.stats(), open: t.book.open.length,
+      curve33: curve(t.book, 33), curve60: curve(t.book, 60),
+    })),
     recentSignals,
   };
 }
 function startMiniApp(port) {
   const server = http.createServer((req, res) => {
     res.setHeader('cache-control', 'no-store');
-    if (req.url === '/api/state') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(stateJson()));
-      return;
+    try {
+      if (req.url === '/api/state') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(stateJson()));
+        return;
+      }
+      const body = renderMiniApp(stateJson());
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(body);
+    } catch (e) {
+      if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' });
+      if (!res.writableEnded) res.end('miniapp error');
+      console.log(`[nixon-burst] miniapp error: ${e.message}`);
     }
-    const s = stateJson();
-    const rows = s.tiers.map(t => `<tr><td>${t.name}</td><td>${t.signals}</td><td>${t.uniqueMints}</td><td>${t.paper.exit33s?.n ?? 0} / ${t.paper.exit33s?.expectancyNetPct ?? '-'}%</td><td>${t.paper.exit60s?.n ?? 0} / ${t.paper.exit60s?.expectancyNetPct ?? '-'}%</td><td>${t.open}</td></tr>`).join('');
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="15">
-<title>nixon burst</title><body style="font-family:sans-serif;background:#111;color:#eee;padding:16px">
-<h2>nixon — burst streaming (paper)</h2>
-<p>Endpoint: ${s.endpoint || '-'} · notifikasi ${s.notifications} · trade ${s.trades} · fetch gagal ${s.fetchErrors} · antrean dibuang ${s.droppedQueue}</p>
-<table border="1" cellspacing="0" cellpadding="6"><tr><th>Ambang</th><th>Sinyal</th><th>Mint unik</th><th>Exit 33s n/exp</th><th>Exit 60s n/exp</th><th>Terbuka</th></tr>${rows}</table>
-<p>Kalibrasi 4 ambang, exit paper 33/60 detik, biaya ${costPct}%. Bukan live.</p></body>`);
   });
   server.listen(port, () => console.log(`[nixon-burst] miniapp listening:${port}`));
   return server;
