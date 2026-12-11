@@ -112,4 +112,12 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(logs.every(l => l.mode === 'paper'), 'semua log paper');
 }
 
+{
+  const eng = new LiveEngine({ cfg: { tier: 'awal5' }, env: {}, log: () => {}, enrichmentEnabled: false });
+  eng.onTrade({ mint: 'Sepi111', owner: 'a', side: 'buy', sol: 1, priceSol: 1e-7 }, 0);
+  eng.onTrade({ mint: 'Aktif111', owner: 'a', side: 'buy', sol: 1, priceSol: 1e-7 }, 601000);
+  eng.enrichCache.set('Sepi111', { at: 0, value: null });
+  const c = eng.cleanup(601000);
+  ok(!eng.stream.has('Sepi111') && eng.stream.has('Aktif111') && eng.enrichCache.size === 0 && c.removed >= 1, 'cleanup live buang mint sepi + cache kedaluwarsa');
+}
 console.log(`live.test PASS ${n} check`);

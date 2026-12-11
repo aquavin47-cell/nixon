@@ -3,8 +3,7 @@
 // Play lama (pullback/cooldown) dihapus dari jalur aktif atas perintah
 // user 2026-12-11; modulnya stub kosong.
 // Streaming logsSubscribe pump.fun real-time (default), deteksi burst
-// buy sub-menit, kalibrasi 4 ambang + tier awal5 entry awal 5 dtk (live-readiness)
-// dan shadow ketat+umur/MC (filter umur teramati/MC), konfirmasi aktivitas
+// buy sub-menit, hanya tier awal5 (live-readiness), konfirmasi aktivitas
 // berlanjut anti-stale sebelum sinyal diterbitkan dari stream yang sama, paper exit
 // 33/60 detik, biaya pulang-pergi 3% (config).
 // Pump.fun: event trade didekode langsung dari log (tanpa fetch/429).
@@ -33,28 +32,19 @@ const dataDir = path.join(ROOT, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 const append = (file, obj) => fs.appendFileSync(path.join(dataDir, file), JSON.stringify(obj) + '\n');
 
+// Hanya tier awal5 yang tersisa (pilihan user 2026-12-12): semua
+// tier lain (longgar/sedang/ketat/ARC/ketat-umur) dihapus dari kode,
+// bukan sekadar dimatikan. Entry awal 5 dtk + umur teramati >=60 dtk
+// + MC 30-300 SOL, live-readiness paper default.
 const TIERS = [
-  { name: 'longgar', cfg: { windowSec: 15, minTrades15: 5, minNetBuySol15: 3, minBuyShare15: 0.8 } },
-  { name: 'sedang', cfg: { windowSec: 15, minTrades15: 8, minNetBuySol15: 6, minBuyShare15: 0.9 } },
-  { name: 'ketat', cfg: { windowSec: 15, minTrades15: 10, minNetBuySol15: 8, minBuyShare15: 0.9 } },
-  { name: 'ARC', cfg: { windowSec: 15, minTrades15: 10, minNetBuySol15: 12, minBuyShare15: 1.0 } },
-  // Tier awal5 (dipromosikan 2026-12-12 jadi live-readiness): entry awal jendela 5 dtk (sebelum burst penuh
-  // 15 dtk, menghindari beli puncak) + filter umur teramati >=60 dtk
-  // (bukan launch baru) dan MC 30-300 SOL. Dicatat terkontrol di
-  // kalibrasi/Mini App untuk dibandingkan dgn 4 tier lama; kandidat
-  // order simulasi live-readiness, paper default.
-  ...(cfg.burst_early_tier ? [{ name: cfg.burst_early_tier.name || 'awal5', shadow: !!cfg.burst_early_tier.shadow, cfg: cfg.burst_early_tier }] : []),
-  // Tier shadow ketat+umur/MC: ambang ketat 15 dtk yang sama, tapi
-  // hanya token umur teramati >=60 dtk dan MC 30-300 SOL, untuk
-  // menguji apakah membuang launch baru memotong ekor kiri (median).
-  ...(cfg.burst_ketat_age_tier ? [{ name: cfg.burst_ketat_age_tier.name || 'ketat-umur-shadow', shadow: true, cfg: cfg.burst_ketat_age_tier }] : []),
+  { name: 'awal5', cfg: cfg.burst_early_tier || { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 } },
 ];
 const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
   ...t,
-  det: new BurstDetector({ ...(cfg.burst_continuation || {}), ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
-  book: new PaperBook({ sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
-  signals: 0, mints: new Set(), lastSignalAt: null,
+  det: new BurstDetector({ ...(cfg.burst_continuation || {}), ...(cfg.burst_memory || {}), ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
+  book: new PaperBook({ ...(cfg.burst_memory || {}), sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
+  signals: 0, mints: new Set(), uniqueBase: 0, lastSignalAt: null,
 }));
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
 const stats = { pumpswapFetch: PUMPSWAP_FETCH, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
@@ -86,22 +76,19 @@ function processTrade(trade, receivedAt = Date.now()) {
   for (const t of tiers) {
     for (const ex of t.book.onTrade(trade, now)) {
       append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex });
-      if (ex.kind === 'time' && (t.name === 'ketat' || t.name === 'ARC'))
+      if (ex.kind === 'time' && t.name === 'awal5')
         console.log(`[nixon-burst] exit ${t.name} ${ex.sec}s ${ex.mint.slice(0, 8)} net ${ex.netPct}%${ex.stale ? ' (stale)' : ''}`);
     }
     const sig = t.det.add(trade, now);
     if (sig) {
-      t.signals++; t.mints.add(sig.mint); t.lastSignalAt = now;
+      t.signals++;
+      if (t.mints.size >= 10000) { t.uniqueBase += t.mints.size; t.mints.clear(); } // cap RAM; uniqueMints aproksimasi sesudah cap
+      t.mints.add(sig.mint); t.lastSignalAt = now;
       const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, triggerAt: sig.triggerAt, continuation: sig.continuation, features: sig.features, latencyMs: now - receivedAt };
       append('burst-signals.jsonl', rec);
       recentSignals.unshift(rec); recentSignals.length = Math.min(recentSignals.length, 20);
       t.book.openSignal(sig);
       live.onSignal(t.name, sig).catch(e => console.log(`[nixon-burst] live-engine error: ${e.message}`));
-      if (t.name === 'ketat' || t.name === 'ARC') {
-        const w = sig.features.w15;
-        console.log(`[nixon-burst] SINYAL ${t.name} ${sig.mint} w15 trades=${w.trades} netBuy=${w.netBuySol}SOL buyShare=${w.buyShare}`);
-        notify(`[nixon-burst] SINYAL ${t.name} paper\n${sig.mint}\n15dtk: ${w.trades} trade, net buy ${w.netBuySol} SOL, buy share ${w.buyShare}, buyer unik ${w.uniqueBuyers}\nExit paper 33/60 dtk (tanpa TP/SL utama; varian TP/SL shadow), size ${cfg.burst_size_sol ?? 0.1} SOL, biaya ${costPct}%`);
-      }
     }
   }
 }
@@ -112,9 +99,9 @@ function report(final = false) {
     at: new Date().toISOString(), final, elapsedSec: +elapsedSec.toFixed(1),
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, tradesParsed: stats.trades,
     fetched: stats.fetched, fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue,
-    live: live.state(),
+    live: live.state(), memory: memoryInfo(),
     tiers: tiers.map(t => ({
-      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.mints.size,
+      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
       signalsPerDayExtrapolated: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
       paper: t.book.stats(), variants: t.book.variantStats(), sizeSol: cfg.burst_size_sol ?? 0.1, openUnresolved: t.book.open.length,
     })),
@@ -124,20 +111,22 @@ function report(final = false) {
   return out;
 }
 
-function curve(book, sec) {
-  let cum = 0;
-  return book.done.map(p => p.exits[sec]).filter(e => e && e.pnlSol != null)
-    .sort((a, b) => a.at - b.at)
-    .map(e => ({ at: e.at, pnl: +(cum += e.pnlSol).toFixed(6), netPct: e.netPct }));
+function curve(book, sec) { return book.curve(sec); } // ringkas, maks 300 titik
+function memoryInfo() {
+  const m = process.memoryUsage();
+  return { rssMb: +(m.rss / 1048576).toFixed(1), heapUsedMb: +(m.heapUsed / 1048576).toFixed(1),
+    trackedMints: tiers.reduce((a, t) => a + t.det.byMint.size, 0),
+    doneKept: tiers.reduce((a, t) => a + t.book.done.length, 0),
+    archived: tiers.reduce((a, t) => a + t.book.archivedPositions, 0) };
 }
 function stateJson() {
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   return {
     play: 'burst-streaming', paper: true, startedAt: stats.startedAt, updatedAt: Date.now(),
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
-    fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt,
+    fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt, memory: memoryInfo(),
     tiers: tiers.map(t => ({
-      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.mints.size,
+      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
       signalsPerDay: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
       paper: t.book.stats(), variants: t.book.variantStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
       curve33: curve(t.book, 33), curve60: curve(t.book, 60),
@@ -252,24 +241,34 @@ function connect() {
 if (DEMO) {
   const mint = 'DemoMint1111111111111111111111111111111111';
   const t0 = Date.now();
-  for (let i = 0; i < 14; i++)
-    processTrade({ mint, owner: `buyer${i}`, side: 'buy', sol: 1.1, tokens: 1e6, priceSol: 1.1e-6, signature: `demo${i}` }, t0);
-  const arc = tiers.find(t => t.name === 'ARC');
-  if (arc.signals !== 1) { console.error('DEMO FAIL sinyal ARC', arc.signals); process.exit(1); }
+  processTrade({ mint, owner: 'seed', side: 'sell', sol: 0.1, tokens: 1e6, priceSol: 1e-7, signature: 'demoSeed' }, t0);
+  tiers[0].det.firstSeen.set(mint, t0 - 70000); // umur teramati >=60dtk
+  for (let i = 0; i < 6; i++) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // konfirmasi butuh timestamp sesudah trigger
+    processTrade({ mint, owner: `buyer${i}`, side: 'buy', sol: 1, tokens: 1e7, priceSol: 1e-7, signature: `demo${i}` }, t0);
+  }
+  const arc = tiers[0];
+  if (tiers.length !== 1 || arc.name !== 'awal5' || arc.signals !== 1) { console.error('DEMO FAIL sinyal awal5', tiers.map(t=>t.name), arc.signals); process.exit(1); }
   for (const t of tiers) for (const p of t.book.open) p.openedAt -= 34000;
-  processTrade({ mint, owner: 'buyerX', side: 'buy', sol: 1.21, tokens: 1e6, priceSol: 1.21e-6, signature: 'demoX' });
+  processTrade({ mint, owner: 'buyerX', side: 'buy', sol: 1.1, tokens: 1e7, priceSol: 1.1e-7, signature: 'demoX' });
   const ex = arc.book.done[0]?.exits?.[33] || arc.book.open[0]?.exits?.[33];
   if (!ex || Math.abs(ex.netPct - 7) > 0.01) { console.error('DEMO FAIL exit', ex); process.exit(1); }
-  console.log('[nixon-burst] DEMO PASS sinyal ARC + exit33 net +7% (gross +10% - biaya 3%)');
+  console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit33 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC) + awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL) + shadow ketat-umur (ketat 15dtk, umur>=60dtk, MC 30-300 SOL), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL`);
 }
 startMiniApp(cfg.miniapp_port ?? 8788);
+setInterval(() => { // cleanup berkala: buang mint selesai screening/sepi
+  let removed = 0;
+  for (const t of tiers) removed += t.det.cleanup().removed;
+  removed += live.cleanup().removed;
+  if (removed) console.log(`[nixon-burst] cleanup RAM: ${removed} state mint dibuang, rss ${memoryInfo().rssMb}MB heap ${memoryInfo().heapUsedMb}MB`);
+}, (cfg.burst_memory?.cleanupSec ?? 30) * 1000);
 setInterval(() => { live.sweep(); for (const t of tiers) t.det.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
 setInterval(() => report(false), (cfg.burst_report_sec ?? 600) * 1000);
 connect();

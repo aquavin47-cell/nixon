@@ -340,12 +340,18 @@ export class LiveEngine {
     let s = this.stream.get(trade.mint);
     if (!s) { s = { cumVolumeSol: 0, buyers: new Map(), lastPriceSol: null, lastAt: now }; this.stream.set(trade.mint, s); }
     s.cumVolumeSol += trade.sol || 0;
-    if (trade.side === 'buy') s.buyers.set(trade.owner, (s.buyers.get(trade.owner) || 0) + (trade.sol || 0));
+    if (trade.side === 'buy') {
+      s.buyers.set(trade.owner, (s.buyers.get(trade.owner) || 0) + (trade.sol || 0));
+      if (s.buyers.size > 200) { // ringkas: top-50 + sisa digabung
+        const sorted = [...s.buyers.entries()].sort((a, b) => b[1] - a[1]);
+        const rest = sorted.slice(50).reduce((a, [, v]) => a + v, 0);
+        s.buyers = new Map(sorted.slice(0, 50));
+        if (rest > 0) s.buyers.set('__lainnya__', (s.buyers.get('__lainnya__') || 0) + rest);
+      }
+    }
     if (trade.priceSol) s.lastPriceSol = trade.priceSol;
     s.lastAt = now;
-    if (this.stream.size > 5000) { // buang mint lama, jaga memori
-      for (const [m, v] of this.stream) if (now - v.lastAt > 3600e3) this.stream.delete(m);
-    }
+    if (this.stream.size > 5000) this.cleanup(now);
     const pos = this.positions.get(trade.mint);
     if (pos && trade.priceSol && now > pos.openedAt) {
       const gross = (trade.priceSol / pos.entryPriceSol - 1) * 100;
@@ -430,6 +436,24 @@ export class LiveEngine {
       grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
       pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
       pnlModel: 'stream_price_cost_model_not_actual_fill' });
+  }
+  // Buang state mint selesai/sepi + cache kedaluwarsa (hemat RAM).
+  // Posisi terbuka tidak pernah dibuang.
+  cleanup(now = Date.now()) {
+    let removed = 0;
+    for (const [mint, v] of this.stream) {
+      if (!this.positions.has(mint) && now - v.lastAt > 600e3) { this.stream.delete(mint); removed++; }
+    }
+    while (this.stream.size > 5000) {
+      const oldest = this.stream.keys().next().value;
+      if (this.positions.has(oldest)) break;
+      this.stream.delete(oldest); removed++;
+    }
+    for (const [mint, c] of this.enrichCache)
+      if (now - c.at > this.cfg.enrichCacheSec * 1000) this.enrichCache.delete(mint);
+    while (this.enrichCache.size > 500)
+      this.enrichCache.delete(this.enrichCache.keys().next().value);
+    return { removed, stream: this.stream.size, enrichCache: this.enrichCache.size };
   }
   sweep(now = Date.now()) {
     for (const pos of [...this.positions.values()]) {

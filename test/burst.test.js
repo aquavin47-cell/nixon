@@ -111,6 +111,40 @@ const dk2 = new BurstDetector(ketatAgeCfg);
 let ksig2 = null;
 for (let i = 0; i < 12; i++) ksig2 = dk2.add({ mint: 'K2', owner: 'u'+i, side: 'buy', sol: 1, tokens: 1e7, priceSol: 1e-7 }, 1000 + i*500) || ksig2;
 ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launch baru tertolak umur');
+// Hemat RAM: cleanup mint sepi, cap tracked, firstSeen hanya tier umur
+{
+  const d = new BurstDetector({ mintIdleSec: 180, maxTrackedMints: 3 });
+  for (let i = 0; i < 5; i++) d.add({ mint: 'M'+i, owner: 'u', side: 'sell', sol: 0.1, priceSol: 1e-7 }, 1000 + i);
+  ok(d.firstSeen.size === 0, 'firstSeen tidak disimpan tier tanpa filter umur');
+  const c1 = d.cleanup(2000);
+  ok(d.byMint.size === 3 && c1.removed === 2, 'cap tracked mint evict terlama');
+  const c2 = d.cleanup(2000 + 181000);
+  ok(d.byMint.size === 0 && c2.removed === 3, 'mint sepi >180dtk dibuang');
+  const da = new BurstDetector({ minObservedAgeSec: 60, firstSeenKeepSec: 60 });
+  da.add({ mint: 'A', owner: 'u', side: 'sell', sol: 0.1, priceSol: 1e-7 }, 0);
+  da.cleanup(181001);
+  ok(da.firstSeen.size === 0 && da.byMint.size === 0, 'firstSeen kedaluwarsa dibuang');
+}
+// Hemat RAM: PaperBook cap done, statistik kumulatif utuh via arsip
+{
+  const mk = maxDone => {
+    const b = new PaperBook({ maxDone, curveMaxPoints: 10 });
+    for (let i = 0; i < 50; i++) {
+      b.openSignal({ mint: 'P'+i, at: i * 100000, entryPriceSol: 1e-6, features: { big: 'x'.repeat(100) } });
+      b.onTrade({ mint: 'P'+i, priceSol: 1.1e-6 }, i * 100000 + 61000);
+      b.sweep(i * 100000 + 71000);
+    }
+    return b;
+  };
+  const capped = mk(5), full = mk(10000);
+  ok(capped.done.length === 5 && capped.archivedPositions === 45, 'done dibatasi, sisanya arsip');
+  ok(!('features' in capped.done[0]), 'payload features dibuang dari done');
+  const a = capped.stats().exit33s, f = full.stats().exit33s;
+  ok(a.n === f.n && a.expectancyNetPct === f.expectancyNetPct && a.totalPnlSol === f.totalPnlSol && a.medianNetPct === f.medianNetPct, 'statistik arsip = statistik penuh');
+  const va = capped.variantStats().tp10_sl10, vf = full.variantStats().tp10_sl10;
+  ok(va.n === vf.n && va.tp === vf.tp && va.expectancyNetPct === vf.expectancyNetPct, 'statistik varian arsip utuh');
+  ok(capped.curve(33).length <= 11 && Math.abs(capped.curve(33).at(-1).pnl - f.totalPnlSol) < 1e-6, 'kurva ringkas, ujung = total PnL');
+}
 console.log('burst-stream ' + n + ' check PASS');
 
 import { parsePumpEvent } from '../src/burst-event.js';

@@ -14,9 +14,11 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
   4 in-flight, job basi >2 detik dibuang; config di-clamp). RPC publik
   kena 429 di jalur ini; `HELIUS_API_KEY` menaikkan tangkapannya.
   Sinyal/hari mode default adalah batas bawah (bonding curve saja).
-- Deteksi burst buy jendela 15 detik, kalibrasi 4 ambang dari stream
-  yang sama: longgar 5 trade/3 SOL/buy-share 0,8; sedang 8/6/0,9;
-  ketat 10/8/0,9; ARC 10/12/1,0. Cooldown sinyal 120 detik per mint.
+- Hanya tier `awal5` yang tersisa; longgar/sedang/ketat/ARC/
+  ketat-umur dihapus dari kode 2026-12-12 atas pilihan user
+  sesudah kalah di sesi 2,48 jam (awal5 +1,53% n=820). Modul play
+  lama di repo stub kosong (snapshot push tidak bisa menghapus
+  file). Cooldown sinyal 120 detik per mint.
 - Tier `awal5` (config `burst_early_tier`, dipromosikan 2026-12-12
   jadi tier live-readiness menggantikan ketat sesudah sesi 2,48 jam
   expectancy exit33 +1,53% n=820): entry
@@ -25,19 +27,25 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
   pertama terlihat di stream sesi ini (bukan launch baru; batas bawah
   umur token) dan MC 30-300 SOL (harga x suplai 1 miliar). Dicatat
   terkontrol di kalibrasi/Mini App (kandidat, tertolak umur/MC, sinyal,
-  WR/expectancy exit 33/60 + varian TP/SL) untuk dibandingkan dgn 4
-  tier lama; kandidat order simulasi live-readiness, paper default.
-- Tier SHADOW `ketat-umur-shadow` (config `burst_ketat_age_tier`):
-  ambang ketat 15 detik yang sama (10 trade/8 SOL/buy-share 0,9)
-  ditambah filter umur teramati >=60 detik dan MC 30-300 SOL, untuk
-  menguji apakah membuang launch baru memotong ekor kiri. Shadow
-  murni, dicatat terkontrol berdampingan tier lain.
+  WR/expectancy exit 33/60 + varian TP/SL) kandidat order simulasi live-readiness, paper default.
 - Anti-stale: sinyal semua tier hanya diterbitkan bila aktivitas
   berlanjut sesudah trigger — minimal 2 trade tambahan dalam 3 detik
   (config `burst_continuation`), minimal 1 buy dan net buy lanjutan
   tidak negatif. Entry memakai harga trade konfirmasi; kandidat tanpa
   lanjutan tertolak dan terhitung `rejectedNoContinuation`.
 - Paper exit 33 dan 60 detik, size 0,1 SOL, biaya pulang-pergi 3%.
+- Hemat RAM (config `burst_memory`): cleanup tiap 30 detik membuang
+  state mint selesai screening/sepi >180 detik (jendela+cooldown
+  sudah lewat), cap 4.000 mint terlacak per tier (evict terlama),
+  `firstSeen` hanya disimpan tier berfilter umur dan dibuang sesudah
+  30 menit sepi, posisi paper selesai dibatasi 2.000 per tier —
+  sisanya diarsipkan jadi agregat ringkas (statistik kumulatif,
+  median, dan kurva maks 300 titik tetap utuh; median fresh sesudah
+  arsip didekati dari posisi tersimpan), payload features dibuang,
+  stream live mint sepi >10 menit dan cache RugCheck kedaluwarsa
+  dibuang, set mint unik dibatasi 10.000 (uniqueMints aproksimasi
+  sesudah cap). RSS/heap dilaporkan di `/api/state` (`memory`) dan
+  log cleanup.
   Tidak ada TP/SL utama (time-exit); varian TP/SL shadow
   (tp10/sl10, tp20/sl10, tp30/sl15, tp20/sl20, tp50/sl20, maks tahan 60 detik)
   dinilai dari stream yang sama untuk keputusan berbasis data.
@@ -46,8 +54,9 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
   deadline, exit memakai harga trade terakhir yang diketahui;
   harga tua dilabeli `stale` dan dilaporkan terpisah, PnL tetap
   dihitung (bukan null).
-- Telegram label `[nixon-burst]` hanya sinyal ketat + ARC (anti spam).
-- Mini App port 8788: tabel kalibrasi, refresh 15 detik, `/api/state`.
+- Telegram label `[nixon-burst]` untuk error/kesiapan; sinyal awal5
+  frekuensinya tinggi, cukup log + Mini App (anti spam).
+- Mini App port 8788: kartu tier awal5, refresh 15 detik, `/api/state`.
 - Log: `data/burst-signals.jsonl`, laporan kalibrasi tiap 10 menit
   `data/burst-calib.jsonl` (sinyal, ekstrapolasi/hari, WR, expectancy).
 

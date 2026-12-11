@@ -12,7 +12,11 @@ export class BurstDetector {
       // sesudah trigger (trade tambahan dalam jendela pendek, ada buy,
       // net buy tidak negatif). Entry = harga trade konfirmasi.
       continuationSec: 3, continuationMinTrades: 2,
-      continuationMinBuys: 1, continuationMinNetBuySol: 0, ...cfg,
+      continuationMinBuys: 1, continuationMinNetBuySol: 0,
+      // Hemat RAM: state mint sepi/selesai screening dibuang berkala,
+      // peta dibatasi keras (evict terlama) supaya sesi panjang stabil.
+      mintIdleSec: 180, maxTrackedMints: 4000, firstSeenKeepSec: 1800,
+      ...cfg,
     };
     // Nama generik untuk tier jendela lain (mis. shadow awal 5 dtk);
     // nama lama *15 tetap berlaku untuk 4 tier kalibrasi.
@@ -55,14 +59,42 @@ export class BurstDetector {
     }
     this.filterStats.pendingContinuation = this.pending.size;
   }
+  // Buang state mint yang selesai screening / sepi: jendela trade
+  // (maks 60dtk) dan cooldown (120dtk) sudah lewat, jadi tidak ada
+  // keputusan masa depan yang membutuhkannya. firstSeen disimpan
+  // lebih lama (filter umur) tapi tetap dibatasi umur + jumlah.
+  cleanup(now = Date.now()) {
+    this._expirePending(now);
+    const idleMs = this.cfg.mintIdleSec * 1000;
+    let removed = 0;
+    for (const [mint, arr] of this.byMint) {
+      const last = arr.length ? arr[arr.length - 1].at : 0;
+      if (now - last > idleMs && !this.pending.has(mint)) { this.byMint.delete(mint); removed++; }
+    }
+    for (const [mint, at] of this.lastSignal)
+      if (now - at > this.cfg.cooldownSec * 1000) this.lastSignal.delete(mint);
+    for (const [mint, at] of this.lastRejectCount)
+      if (now - at > 60000) this.lastRejectCount.delete(mint);
+    for (const [mint, at] of this.firstSeen)
+      if (now - at > this.cfg.firstSeenKeepSec * 1000 && !this.byMint.has(mint)) this.firstSeen.delete(mint);
+    // Batas keras: evict mint paling lama tidak aktif.
+    while (this.byMint.size > this.cfg.maxTrackedMints) {
+      const oldest = this.byMint.keys().next().value;
+      if (this.pending.has(oldest)) break;
+      this.byMint.delete(oldest); removed++;
+    }
+    while (this.firstSeen.size > this.cfg.maxTrackedMints)
+      this.firstSeen.delete(this.firstSeen.keys().next().value);
+    return { removed, tracked: this.byMint.size, firstSeen: this.firstSeen.size };
+  }
   sweep(now = Date.now()) { this._expirePending(now); return this.filterStats; }
   add(trade, now = Date.now()) {
     const t = { ...trade, at: now };
-    if (!this.firstSeen.has(t.mint)) this.firstSeen.set(t.mint, now);
+    if (this.cfg.minObservedAgeSec != null && !this.firstSeen.has(t.mint)) this.firstSeen.set(t.mint, now);
     const arr = this.byMint.get(t.mint) || [];
     arr.push(t);
     while (arr.length && now - arr[0].at > 120000) arr.shift();
-    this.byMint.set(t.mint, arr);
+    this.byMint.delete(t.mint); this.byMint.set(t.mint, arr); // urutan = terakhir aktif
     this._expirePending(now);
     const cand = this.pending.get(t.mint);
     if (cand && now > cand.triggerAt) {
@@ -82,7 +114,7 @@ export class BurstDetector {
         entryPriceSol: t.priceSol || cand.entryPriceSol, trigger: cand.trigger,
         features: cand.features, featuresConfirm: this.features(t.mint, now),
         windowSec: this.cfg.windowSec,
-        observedAgeSec: +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1),
+        observedAgeSec: this.firstSeen.has(t.mint) ? +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1) : null,
         mcSol,
         continuation: {
           trades: cand.contTrades, buys: cand.contBuys,
@@ -103,7 +135,7 @@ export class BurstDetector {
     // Filter umur/MC (tier shadow awal): umur = sejak pertama terlihat
     // di stream sesi ini (batas bawah umur token, bukan umur on-chain);
     // MC SOL = harga x suplai pump.fun 1 miliar token.
-    const observedAgeSec = +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1);
+    const observedAgeSec = this.firstSeen.has(t.mint) ? +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1) : 0;
     const mcSol = t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : null;
     if (this.cfg.minObservedAgeSec != null || this.cfg.minMcSol != null || this.cfg.maxMcSol != null) {
       // Hitung kandidat tertolak maks 1x/15dtk/mint supaya angka
@@ -153,10 +185,60 @@ export class PaperBook {
       // (tetap dihitung, tapi dilabeli dan dilaporkan terpisah).
       stalePriceAgeSec: 10,
       tpslVariants: DEFAULT_TPSL_VARIANTS,
+      // Hemat RAM: posisi selesai diarsipkan jadi agregat ringkas;
+      // statistik kumulatif & kurva tetap utuh, objek besar dibuang.
+      maxDone: 2000, curveMaxPoints: 300,
       ...cfg,
     };
     this.open = [];
     this.done = [];
+    this.archive = { exits: {}, variants: {} }; // key -> agregat + nets[]
+    this.archivedPositions = 0;
+  }
+  _aggNew() { return { n: 0, wins: 0, sumNet: 0, sumPnl: 0, stale: 0, nets: [],
+    fresh: { n: 0, wins: 0, sumNet: 0, sumPnl: 0 }, tp: 0, sl: 0, time: 0,
+    curvePnl: 0, curvePoints: [] }; }
+  _aggAdd(a, e) {
+    a.n++; a.sumNet += e.netPct; a.sumPnl += e.pnlSol; a.nets.push(e.netPct);
+    if (e.netPct > 0) a.wins++;
+    if (e.stale) a.stale++;
+    else { a.fresh.n++; a.fresh.sumNet += e.netPct; a.fresh.sumPnl += e.pnlSol; if (e.netPct > 0) a.fresh.wins++; }
+    if (e.reason === 'tp') a.tp++; else if (e.reason === 'sl') a.sl++; else a.time++;
+    a.curvePnl += e.pnlSol;
+    a.curvePoints.push({ at: e.at, pnl: +a.curvePnl.toFixed(6), netPct: e.netPct });
+    if (a.curvePoints.length > this.cfg.curveMaxPoints) {
+      // downsample: simpan tiap titik ke-2, titik terakhir selalu ada
+      a.curvePoints = a.curvePoints.filter((_, i, xs) => i % 2 === 0 || i === xs.length - 1);
+    }
+  }
+  _archiveOldest() {
+    while (this.done.length > this.cfg.maxDone) {
+      const pos = this.done.shift();
+      this.archivedPositions++;
+      for (const sec of this.cfg.exitsSec) {
+        const e = pos.exits[sec]; if (!e || e.pnlSol == null) continue;
+        (this.archive.exits[sec] ||= this._aggNew());
+        this._aggAdd(this.archive.exits[sec], e);
+      }
+      for (const v of this.cfg.tpslVariants) {
+        const e = pos.variants[v.name]; if (!e || e.pnlSol == null) continue;
+        (this.archive.variants[v.name] ||= this._aggNew());
+        this._aggAdd(this.archive.variants[v.name], e);
+      }
+    }
+  }
+  // Kurva PnL kumulatif ringkas (arsip + done), maks curveMaxPoints.
+  curve(sec) {
+    const a = this.archive.exits[sec];
+    let cum = a ? a.curvePnl : 0;
+    const pts = a ? [...a.curvePoints] : [];
+    const rest = this.done.map(p => p.exits[sec]).filter(e => e && e.pnlSol != null)
+      .sort((x, y) => x.at - y.at)
+      .map(e => ({ at: e.at, pnl: +(cum += e.pnlSol).toFixed(6), netPct: e.netPct }));
+    const all = pts.concat(rest);
+    if (all.length <= this.cfg.curveMaxPoints) return all;
+    const step = Math.ceil(all.length / this.cfg.curveMaxPoints);
+    return all.filter((_, i) => i % step === 0 || i === all.length - 1);
   }
   openSignal(signal) {
     const pos = {
@@ -189,9 +271,14 @@ export class PaperBook {
     this.open = this.open.filter(p => {
       const full = this.cfg.exitsSec.every(s => p.exits[s])
         && this.cfg.tpslVariants.every(v => p.variants[v.name]);
-      if (full) this.done.push(p);
+      if (full) {
+        // Buang payload besar (features/trigger) — yang dibutuhkan
+        // statistik hanya exits/variants.
+        this.done.push({ mint: p.mint, openedAt: p.openedAt, entryPriceSol: p.entryPriceSol, exits: p.exits, variants: p.variants });
+      }
       return !full;
     });
+    this._archiveOldest();
   }
   // Panggil tiap trade masuk; kembalikan exit yang baru tertutup.
   onTrade(trade, now = Date.now()) {
@@ -258,22 +345,33 @@ export class PaperBook {
     this._prune();
     return closed;
   }
-  _summarize(xs) {
+  _summarize(xs, arch = null) {
     const fresh = xs.filter(e => !e.stale);
-    const agg = list => ({
-      n: list.length,
-      wr: list.length ? +(list.filter(e => e.netPct > 0).length / list.length).toFixed(3) : null,
-      expectancyNetPct: list.length ? +(list.reduce((a, e) => a + e.netPct, 0) / list.length).toFixed(3) : null,
-      medianNetPct: list.length ? +[...list].sort((a, b) => a.netPct - b.netPct)[Math.floor(list.length / 2)].netPct.toFixed(3) : null,
-      totalPnlSol: +list.reduce((a, e) => a + e.pnlSol, 0).toFixed(6),
-    });
-    return { ...agg(xs), stale: xs.length - fresh.length, fresh: agg(fresh) };
+    const merge = (list, a) => {
+      const n = list.length + (a ? a.n : 0);
+      const nets = (a ? a.nets : []).concat(list.map(e => e.netPct)).sort((x, y) => x - y);
+      return {
+        n,
+        wr: n ? +(((a ? a.wins : 0) + list.filter(e => e.netPct > 0).length) / n).toFixed(3) : null,
+        expectancyNetPct: n ? +(((a ? a.sumNet : 0) + list.reduce((s, e) => s + e.netPct, 0)) / n).toFixed(3) : null,
+        medianNetPct: nets.length ? +nets[Math.floor(nets.length / 2)].toFixed(3) : null,
+        totalPnlSol: +(((a ? a.sumPnl : 0) + list.reduce((s, e) => s + e.pnlSol, 0))).toFixed(6),
+      };
+    };
+    const freshArch = arch ? { n: arch.fresh.n, wins: arch.fresh.wins, sumNet: arch.fresh.sumNet, sumPnl: arch.fresh.sumPnl, nets: [] } : null;
+    const freshAgg = merge(fresh, freshArch);
+    // median fresh dari arsip tidak disimpan terpisah; bila ada arsip
+    // fresh, median fresh didekati dari done saja (label jujur di README).
+    return { ...merge(xs, arch), stale: (arch ? arch.stale : 0) + (xs.length - fresh.length),
+      fresh: { n: freshAgg.n, wr: freshAgg.wr, expectancyNetPct: freshAgg.expectancyNetPct,
+        medianNetPct: fresh.length ? +[...fresh].sort((a, b) => a.netPct - b.netPct)[Math.floor(fresh.length / 2)].netPct.toFixed(3) : null,
+        totalPnlSol: freshAgg.totalPnlSol } };
   }
   stats() {
     const out = {};
     for (const sec of this.cfg.exitsSec) {
       const xs = this.done.map(p => p.exits[sec]).filter(e => e && e.pnlSol != null);
-      out[`exit${sec}s`] = this._summarize(xs);
+      out[`exit${sec}s`] = this._summarize(xs, this.archive.exits[sec] || null);
     }
     return out;
   }
@@ -281,11 +379,12 @@ export class PaperBook {
     const out = {};
     for (const v of this.cfg.tpslVariants) {
       const xs = this.done.map(p => p.variants[v.name]).filter(e => e && e.pnlSol != null);
+      const a = this.archive.variants[v.name] || null;
       out[v.name] = {
-        ...this._summarize(xs),
-        tp: xs.filter(e => e.reason === 'tp').length,
-        sl: xs.filter(e => e.reason === 'sl').length,
-        time: xs.filter(e => e.reason.startsWith('time')).length,
+        ...this._summarize(xs, a),
+        tp: (a ? a.tp : 0) + xs.filter(e => e.reason === 'tp').length,
+        sl: (a ? a.sl : 0) + xs.filter(e => e.reason === 'sl').length,
+        time: (a ? a.time : 0) + xs.filter(e => e.reason.startsWith('time')).length,
       };
     }
     return out;
