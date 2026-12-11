@@ -147,4 +147,13 @@ ok(statusText({ cooldown: st }).includes('Paper cooldown'), 'telegram status coo
 ok(positionsText({ positions: [] }, st).includes('Posisi paper cooldown'), 'telegram posisi cooldown');
 fs.rmSync(root, { recursive: true, force: true });
 
+// Regresi 2026-12-11: blok loop cooldown pernah terduplikasi dan satu
+// salinannya terjebak di dalam newPoolsLoop, sehingga tiap polling
+// new_pools melahirkan loop scan cooldown baru -> antrean Gecko dan
+// backoff 429 bersama menekan cakupan candle pullback. Tepat satu
+// blok startup cooldown boleh ada di index.js.
+const indexSrc = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+ok((indexSrc.match(/\[nixon-cooldown\] mulai/g) || []).length === 1, 'satu blok startup cooldown');
+ok((indexSrc.match(/setTimeout\(cooldownScanLoop, 60000\)/g) || []).length === 1, 'satu jadwal awal scan cooldown');
+ok((indexSrc.match(/setTimeout\(cooldownExitLoop,/g) || []).length === 2, 'satu loop exit cooldown (awal+reschedule)');
 console.log(`[cooldown] ${n} check PASS`);

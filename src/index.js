@@ -545,26 +545,6 @@ async function newPoolsLoop() {
     }
   } catch (e) { console.log(`[nixon-pullback] new_pools error: ${e.stack || e.message}`); }
   setTimeout(newPoolsLoop, newPoolsPollSec * 1000);
-// Play ke-2 cooldown: scan candle 1h sejajar batas jam + offset
-// (default +3 menit agar candle tutup terbit), discovery rotasi
-// hemat API di dalam scan. Monitor exit posisi cooldown tiap
-// cooldown_exit_watch_min (default 15 menit, hold berhari-hari).
-console.log(`[nixon-cooldown] mulai: play cooldown swing terpisah, candle 1h umur>=${cfg.cooldown_min_age_hours}j, ATH>=${cfg.cooldown_ath_min_age_hours}j sebelum sinyal, close -${cfg.cooldown_depth_min_pct}..-${cfg.cooldown_depth_max_pct}% ATH, sideways ${cfg.cooldown_sideways_hours}j range<=${cfg.cooldown_sideways_range_max_pct}%, vol24>=$${cfg.cooldown_vol24_min_usd}, TP +${cfg.cooldown_tp_pct}%, SL -${cfg.cooldown_sl_pct}%, time-stop ${cfg.cooldown_time_stop_hours} jam, size ${cfg.cooldown_size_sol} SOL maks ${cfg.cooldown_max_positions}, kas ${cooldown.book.cashSol.toFixed(4)} SOL, posisi terbuka ${cooldown.book.positions.length}`);
-syncCooldown();
-async function cooldownScanLoop() {
-  await cooldown.scanOnce().catch((e) => console.log(`[nixon-cooldown] scan error: ${e.stack || e.message}`));
-  syncCooldown();
-  const offsetMs = (cfg.cooldown_scan_offset_min ?? 3) * 60000;
-  const next = Math.ceil((Date.now() - offsetMs) / 3600000) * 3600000 + offsetMs;
-  setTimeout(cooldownScanLoop, Math.max(60000, next - Date.now()));
-}
-setTimeout(cooldownScanLoop, 60000); // scan pertama 1 menit sesudah start
-async function cooldownExitLoop() {
-  await cooldown.monitorPositions().catch((e) => console.log(`[nixon-cooldown] monitor error: ${e.stack || e.message}`));
-  syncCooldown();
-  setTimeout(cooldownExitLoop, (cfg.cooldown_exit_watch_min ?? 15) * 60000);
-}
-setTimeout(cooldownExitLoop, (cfg.cooldown_exit_watch_min ?? 15) * 60000);
 }
 setTimeout(newPoolsLoop, newPoolsPollSec * 1000);
 // Play ke-2 cooldown: scan candle 1h sejajar batas jam + offset
