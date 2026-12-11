@@ -39,7 +39,7 @@ const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
   ...t,
   det: new BurstDetector({ ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
-  book: new PaperBook({ sizeSol: cfg.burst_size_sol ?? 1, exitsSec: cfg.burst_exits_sec ?? [33, 60], roundTripCostPct: costPct }),
+  book: new PaperBook({ sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
   signals: 0, mints: new Set(), lastSignalAt: null,
 }));
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
@@ -61,9 +61,9 @@ function processTrade(trade, receivedAt = Date.now()) {
   const now = Date.now();
   for (const t of tiers) {
     for (const ex of t.book.onTrade(trade, now)) {
-      append('burst-signals.jsonl', { event: 'exit', tier: t.name, ...ex });
-      if (t.name === 'ketat' || t.name === 'ARC')
-        console.log(`[nixon-burst] exit ${t.name} ${ex.sec}s ${ex.mint.slice(0, 8)} net ${ex.netPct}%`);
+      append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex });
+      if (ex.kind === 'time' && (t.name === 'ketat' || t.name === 'ARC'))
+        console.log(`[nixon-burst] exit ${t.name} ${ex.sec}s ${ex.mint.slice(0, 8)} net ${ex.netPct}%${ex.stale ? ' (stale)' : ''}`);
     }
     const sig = t.det.add(trade, now);
     if (sig) {
@@ -75,7 +75,7 @@ function processTrade(trade, receivedAt = Date.now()) {
       if (t.name === 'ketat' || t.name === 'ARC') {
         const w = sig.features.w15;
         console.log(`[nixon-burst] SINYAL ${t.name} ${sig.mint} w15 trades=${w.trades} netBuy=${w.netBuySol}SOL buyShare=${w.buyShare}`);
-        notify(`[nixon-burst] SINYAL ${t.name} paper\n${sig.mint}\n15dtk: ${w.trades} trade, net buy ${w.netBuySol} SOL, buy share ${w.buyShare}, buyer unik ${w.uniqueBuyers}\nExit paper 33/60 dtk, biaya ${costPct}%`);
+        notify(`[nixon-burst] SINYAL ${t.name} paper\n${sig.mint}\n15dtk: ${w.trades} trade, net buy ${w.netBuySol} SOL, buy share ${w.buyShare}, buyer unik ${w.uniqueBuyers}\nExit paper 33/60 dtk (tanpa TP/SL utama; varian TP/SL shadow), size ${cfg.burst_size_sol ?? 0.1} SOL, biaya ${costPct}%`);
       }
     }
   }
@@ -90,7 +90,7 @@ function report(final = false) {
     tiers: tiers.map(t => ({
       name: t.name, cfg: t.cfg, signals: t.signals, uniqueMints: t.mints.size,
       signalsPerDayExtrapolated: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
-      paper: t.book.stats(), openUnresolved: t.book.open.length,
+      paper: t.book.stats(), variants: t.book.variantStats(), sizeSol: cfg.burst_size_sol ?? 0.1, openUnresolved: t.book.open.length,
     })),
   };
   append('burst-calib.jsonl', out);
@@ -100,7 +100,7 @@ function report(final = false) {
 
 function curve(book, sec) {
   let cum = 0;
-  return book.done.map(p => p.exits[sec]).filter(e => e && !e.stale)
+  return book.done.map(p => p.exits[sec]).filter(e => e && e.pnlSol != null)
     .sort((a, b) => a.at - b.at)
     .map(e => ({ at: e.at, pnl: +(cum += e.pnlSol).toFixed(6), netPct: e.netPct }));
 }
@@ -113,7 +113,7 @@ function stateJson() {
     tiers: tiers.map(t => ({
       name: t.name, cfg: t.cfg, signals: t.signals, uniqueMints: t.mints.size,
       signalsPerDay: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
-      paper: t.book.stats(), open: t.book.open.length,
+      paper: t.book.stats(), variants: t.book.variantStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
       curve33: curve(t.book, 33), curve60: curve(t.book, 60),
     })),
     recentSignals,
@@ -237,9 +237,9 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC), exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 1} SOL, endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC), exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
 startMiniApp(cfg.miniapp_port ?? 8788);
-setInterval(() => { for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: 'exit', tier: t.name, ...ex }); }, 5000);
+setInterval(() => { for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
 setInterval(() => report(false), (cfg.burst_report_sec ?? 600) * 1000);
 connect();
 if (SMOKE) {

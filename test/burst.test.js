@@ -35,15 +35,30 @@ ok(sig2 === null, 'buy share rendah tidak sinyal');
 
 const book = new PaperBook({ roundTripCostPct: 3 });
 book.openSignal({ mint: 'M', at: 0, entryPriceSol: 1e-6 });
-const ex1 = book.onTrade({ mint: 'M', priceSol: 1.1e-6 }, 34000);
+const ex1 = book.onTrade({ mint: 'M', priceSol: 1.1e-6 }, 34000).filter(e => e.kind === 'time');
 ok(ex1.length === 1 && ex1[0].sec === 33 && Math.abs(ex1[0].netPct - 7) < 0.01, 'exit 33 net');
-const ex2 = book.onTrade({ mint: 'M', priceSol: 0.9e-6 }, 61000);
+const ex2 = book.onTrade({ mint: 'M', priceSol: 0.9e-6 }, 61000).filter(e => e.kind === 'time');
 ok(ex2.length === 1 && ex2[0].sec === 60 && ex2[0].netPct < 0, 'exit 60 rugi');
 ok(book.stats().exit33s.n === 1, 'stats');
 
 const book2 = new PaperBook();
+ok(book2.cfg.sizeSol === 0.1, 'size default 0.1 SOL');
 book2.openSignal({ mint: 'Z', at: 0, entryPriceSol: 1 });
-ok(book2.sweep(100000).every(e => e.stale), 'sweep stale');
+book2.onTrade({ mint: 'Z', priceSol: 1.2 }, 5000);
+const swept = book2.sweep(100000).filter(e => e.kind === 'time');
+ok(swept.length === 2 && swept.every(e => e.stale && e.priceSol === 1.2 && e.pnlSol != null), 'sweep pakai harga terakhir, stale dilabeli, PnL dihitung');
+ok(Math.abs(swept[0].netPct - 17) < 0.01 && Math.abs(swept[0].pnlSol - 0.017) < 1e-9, 'pnl size 0.1 dari harga terakhir');
+ok(book2.stats().exit33s.n === 1 && book2.stats().exit33s.stale === 1 && book2.stats().exit33s.fresh.n === 0, 'stats stale terpisah tapi terhitung');
+
+const book3 = new PaperBook({ roundTripCostPct: 3 });
+book3.openSignal({ mint: 'V', at: 0, entryPriceSol: 1 });
+const vEx = book3.onTrade({ mint: 'V', priceSol: 1.25 }, 10000).filter(e => e.kind === 'variant');
+ok(vEx.some(e => e.variant === 'tp10_sl10' && e.reason === 'tp') && vEx.some(e => e.variant === 'tp20_sl10' && e.reason === 'tp'), 'varian TP kena');
+ok(!vEx.some(e => e.variant === 'tp30_sl15'), 'varian TP30 belum kena');
+const vEx2 = book3.onTrade({ mint: 'V', priceSol: 0.79 }, 20000).filter(e => e.kind === 'variant');
+ok(vEx2.some(e => e.variant === 'tp30_sl15' && e.reason === 'sl') && vEx2.some(e => e.variant === 'tp50_sl20' && e.reason === 'sl'), 'varian SL kena');
+book3.sweep(100000);
+ok(book3.variantStats().tp10_sl10.tp === 1 && book3.variantStats().tp50_sl20.sl === 1, 'variant stats');
 
 ok(pumpswapFetchEnabled({}, {}) === false, 'default pump.fun saja');
 ok(pumpswapFetchEnabled({ BURST_PUMPSWAP_FETCH: '1' }, {}) === true, 'env aktifkan pumpswap');

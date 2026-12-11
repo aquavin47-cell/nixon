@@ -10,6 +10,38 @@
   "burst_report_sec": 600,
   "burst_round_trip_cost_pct": 3,
   "burst_signal_cooldown_sec": 120,
-  "burst_size_sol": 1,
-  "miniapp_port": 8788
+  "burst_size_sol": 0.1,
+  "miniapp_port": 8788,
+  "burst_tpsl_variants": [
+    {
+      "name": "tp10_sl10",
+      "tpPct": 10,
+      "slPct": -10,
+      "maxHoldSec": 60
+    },
+    {
+      "name": "tp20_sl10",
+      "tpPct": 20,
+      "slPct": -10,
+      "maxHoldSec": 60
+    },
+    {
+      "name": "tp30_sl15",
+      "tpPct": 30,
+      "slPct": -15,
+      "maxHoldSec": 60
+    },
+    {
+      "name": "tp20_sl20",
+      "tpPct": 20,
+      "slPct": -20,
+      "maxHoldSec": 60
+    },
+    {
+      "name": "tp50_sl20",
+      "tpPct": 50,
+      "slPct": -20,
+      "maxHoldSec": 60
+    }
+  ]
 }
