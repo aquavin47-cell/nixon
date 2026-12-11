@@ -43,5 +43,16 @@
       "slPct": -20,
       "maxHoldSec": 60
     }
-  ]
+  ],
+  "burst_early_tier": {
+    "name": "awal5-shadow",
+    "shadow": true,
+    "windowSec": 5,
+    "minTrades": 3,
+    "minNetBuySol": 1.5,
+    "minBuyShare": 0.8,
+    "minObservedAgeSec": 60,
+    "minMcSol": 30,
+    "maxMcSol": 300
+  }
 }

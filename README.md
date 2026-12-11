@@ -17,6 +17,14 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
 - Deteksi burst buy jendela 15 detik, kalibrasi 4 ambang dari stream
   yang sama: longgar 5 trade/3 SOL/buy-share 0,8; sedang 8/6/0,9;
   ketat 10/8/0,9; ARC 10/12/1,0. Cooldown sinyal 120 detik per mint.
+- Tier kelima SHADOW `awal5-shadow` (config `burst_early_tier`): entry
+  awal jendela 5 detik (>=3 trade, net buy >=1,5 SOL, buy-share >=0,8)
+  sebelum burst penuh 15 detik, filter umur teramati >=60 detik sejak
+  pertama terlihat di stream sesi ini (bukan launch baru; batas bawah
+  umur token) dan MC 30-300 SOL (harga x suplai 1 miliar). Dicatat
+  terkontrol di kalibrasi/Mini App (kandidat, tertolak umur/MC, sinyal,
+  WR/expectancy exit 33/60 + varian TP/SL) untuk dibandingkan dgn 4
+  tier lama; tanpa notifikasi Telegram, bukan aturan live.
 - Paper exit 33 dan 60 detik, size 0,1 SOL, biaya pulang-pergi 3%.
   Tidak ada TP/SL utama (time-exit); varian TP/SL shadow
   (tp10/sl10, tp20/sl10, tp30/sl15, tp20/sl20, tp50/sl20, maks tahan 60 detik)
@@ -41,4 +49,4 @@ Paper saja, tanpa wallet, bukan live trading.
 
 
 ## Mini App investor
-Dashboard elegan mobile di port 8788: kalibrasi 4 ambang, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
+Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier shadow awal5, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.

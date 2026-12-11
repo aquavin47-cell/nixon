@@ -68,6 +68,23 @@ const ql = queueLimits({ burst_max_queue: 9999, burst_max_in_flight: 99, burst_f
 ok(ql.maxQueue === 200 && ql.maxInFlight === 8 && ql.staleMs === 4000, 'antrean di-clamp');
 const qd = queueLimits({});
 ok(qd.maxQueue === 100 && qd.maxInFlight === 4 && qd.staleMs === 2000, 'antrean default ketat');
+// Tier shadow awal 5 dtk + filter umur/MC
+const earlyCfg = { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 };
+const de = new BurstDetector(earlyCfg);
+// token baru terlihat: burst 5dtk tertolak umur
+let esig = null;
+for (let i = 0; i < 4; i++) esig = de.add({ mint: 'E', owner: 'u'+i, side: 'buy', sol: 0.6, tokens: 6e6, priceSol: 1e-7 }, 1000 + i*500) || esig;
+ok(esig === null && de.filterStats.rejectedAge >= 1, 'shadow awal: launch baru tertolak umur');
+// sesudah 61 dtk, MC 100 SOL: lolos di jendela 5 dtk
+esig = null;
+for (let i = 0; i < 4; i++) esig = de.add({ mint: 'E', owner: 'v'+i, side: 'buy', sol: 0.6, tokens: 6e6, priceSol: 1e-7 }, 62000 + i*500) || esig;
+ok(esig && esig.windowSec === 5 && esig.mcSol === 100 && esig.observedAgeSec >= 60 && de.filterStats.accepted === 1, 'shadow awal: lolos umur+MC jendela 5dtk');
+// MC terlalu besar tertolak
+const de2 = new BurstDetector(earlyCfg);
+de2.add({ mint: 'F', owner: 'a', side: 'sell', sol: 0.1, tokens: 1, priceSol: 1e-6 }, 0);
+let fsig = null;
+for (let i = 0; i < 4; i++) fsig = de2.add({ mint: 'F', owner: 'u'+i, side: 'buy', sol: 0.6, tokens: 6e5, priceSol: 1e-6 }, 70000 + i*500) || fsig;
+ok(fsig === null && de2.filterStats.rejectedMcHigh >= 1, 'shadow awal: MC >300 SOL tertolak');
 console.log('burst-stream ' + n + ' check PASS');
 
 import { parsePumpEvent } from '../src/burst-event.js';

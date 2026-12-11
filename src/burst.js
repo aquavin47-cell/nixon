@@ -4,12 +4,23 @@
 export class BurstDetector {
   constructor(cfg = {}) {
     this.cfg = {
-      windowsSec: [15, 30, 60],
+      windowsSec: [5, 15, 30, 60],
+      windowSec: 15,
       minTrades15: 5, minNetBuySol15: 3, minBuyShare15: 0.8,
       cooldownSec: 120, ...cfg,
     };
+    // Nama generik untuk tier jendela lain (mis. shadow awal 5 dtk);
+    // nama lama *15 tetap berlaku untuk 4 tier kalibrasi.
+    this.cfg.minTrades = cfg.minTrades ?? this.cfg.minTrades15;
+    this.cfg.minNetBuySol = cfg.minNetBuySol ?? this.cfg.minNetBuySol15;
+    this.cfg.minBuyShare = cfg.minBuyShare ?? this.cfg.minBuyShare15;
     this.byMint = new Map();
+    this.firstSeen = new Map();
     this.lastSignal = new Map();
+    // Pencatatan terkontrol kandidat yang tertolak filter umur/MC,
+    // supaya tier shadow bisa dibandingkan adil dgn 4 tier lama.
+    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0 };
+    this.lastRejectCount = new Map();
   }
   features(mint, now) {
     const arr = this.byMint.get(mint) || [];
@@ -31,20 +42,39 @@ export class BurstDetector {
   }
   add(trade, now = Date.now()) {
     const t = { ...trade, at: now };
+    if (!this.firstSeen.has(t.mint)) this.firstSeen.set(t.mint, now);
     const arr = this.byMint.get(t.mint) || [];
     arr.push(t);
     while (arr.length && now - arr[0].at > 120000) arr.shift();
     this.byMint.set(t.mint, arr);
     if (t.side !== 'buy') return null;
     const f = this.features(t.mint, now);
-    const w = f.w15;
-    const hit = w.trades >= this.cfg.minTrades15
-      && w.netBuySol >= this.cfg.minNetBuySol15
-      && w.buyShare >= this.cfg.minBuyShare15;
+    const w = f[`w${this.cfg.windowSec}`];
+    const hit = w.trades >= this.cfg.minTrades
+      && w.netBuySol >= this.cfg.minNetBuySol
+      && w.buyShare >= this.cfg.minBuyShare;
     if (!hit) return null;
     if (this.lastSignal.has(t.mint) && now - this.lastSignal.get(t.mint) < this.cfg.cooldownSec * 1000) return null;
+    // Filter umur/MC (tier shadow awal): umur = sejak pertama terlihat
+    // di stream sesi ini (batas bawah umur token, bukan umur on-chain);
+    // MC SOL = harga x suplai pump.fun 1 miliar token.
+    const observedAgeSec = +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1);
+    const mcSol = t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : null;
+    if (this.cfg.minObservedAgeSec != null || this.cfg.minMcSol != null || this.cfg.maxMcSol != null) {
+      // Hitung kandidat tertolak maks 1x/15dtk/mint supaya angka
+      // terkontrol (bukan per trade evaluasi).
+      const countReject = key => {
+        if (this.lastRejectCount.has(t.mint) && now - this.lastRejectCount.get(t.mint) < 15000) return;
+        this.lastRejectCount.set(t.mint, now);
+        this.filterStats.candidates++; this.filterStats[key]++;
+      };
+      if (this.cfg.minObservedAgeSec != null && observedAgeSec < this.cfg.minObservedAgeSec) { countReject('rejectedAge'); return null; }
+      if (this.cfg.minMcSol != null && (mcSol == null || mcSol < this.cfg.minMcSol)) { countReject('rejectedMcLow'); return null; }
+      if (this.cfg.maxMcSol != null && (mcSol == null || mcSol > this.cfg.maxMcSol)) { countReject('rejectedMcHigh'); return null; }
+      this.filterStats.candidates++; this.filterStats.accepted++;
+    }
     this.lastSignal.set(t.mint, now);
-    return { mint: t.mint, at: now, entryPriceSol: t.priceSol, trigger: t, features: f };
+    return { mint: t.mint, at: now, entryPriceSol: t.priceSol, trigger: t, features: f, windowSec: this.cfg.windowSec, observedAgeSec, mcSol };
   }
 }
 
