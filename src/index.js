@@ -1,4 +1,5 @@
-// nixon — bot burst streaming. PAPER SAJA, tanpa wallet/live.
+// nixon — bot burst streaming. PAPER DEFAULT; kesiapan live dormant
+// (filter/risk/eksekusi/kill switch) hanya aktif bila user flip env.
 // Play lama (pullback/cooldown) dihapus dari jalur aktif atas perintah
 // user 2026-12-11; modulnya stub kosong.
 // Streaming logsSubscribe pump.fun real-time (default), deteksi burst
@@ -18,6 +19,7 @@ import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, qu
 import { BurstDetector, PaperBook } from './burst.js';
 import { parsePumpEvent } from './burst-event.js';
 import { renderMiniApp } from './miniapp.js';
+import { LiveEngine } from './live.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
@@ -52,6 +54,15 @@ const tiers = TIERS.map(t => ({
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
 const stats = { pumpswapFetch: PUMPSWAP_FETCH, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
 const recentSignals = [];
+// Mesin kesiapan live DORMANT: paper default, order simulasi tier
+// terpilih (config burst_live) sesudah filter holder/dev/bundler/fee
+// + risk guard. Live hanya user flip DRY_RUN=false + LIVE_CONFIRM.
+const live = new LiveEngine({
+  cfg: cfg.burst_live || {}, env: process.env,
+  log: rec => append('burst-live.jsonl', rec),
+  killFile: path.join(dataDir, 'KILL'),
+  enrichmentEnabled: !DEMO,
+});
 
 async function notify(text) {
   const token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID;
@@ -65,6 +76,7 @@ async function notify(text) {
 
 function processTrade(trade, receivedAt = Date.now()) {
   stats.trades++; stats.lastTradeAt = Date.now();
+  live.onTrade(trade);
   const now = Date.now();
   for (const t of tiers) {
     for (const ex of t.book.onTrade(trade, now)) {
@@ -79,6 +91,7 @@ function processTrade(trade, receivedAt = Date.now()) {
       append('burst-signals.jsonl', rec);
       recentSignals.unshift(rec); recentSignals.length = Math.min(recentSignals.length, 20);
       t.book.openSignal(sig);
+      live.onSignal(t.name, sig).catch(e => console.log(`[nixon-burst] live-engine error: ${e.message}`));
       if (t.name === 'ketat' || t.name === 'ARC') {
         const w = sig.features.w15;
         console.log(`[nixon-burst] SINYAL ${t.name} ${sig.mint} w15 trades=${w.trades} netBuy=${w.netBuySol}SOL buyShare=${w.buyShare}`);
@@ -94,6 +107,7 @@ function report(final = false) {
     at: new Date().toISOString(), final, elapsedSec: +elapsedSec.toFixed(1),
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, tradesParsed: stats.trades,
     fetched: stats.fetched, fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue,
+    live: live.state(),
     tiers: tiers.map(t => ({
       name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.mints.size,
       signalsPerDayExtrapolated: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
@@ -123,6 +137,7 @@ function stateJson() {
       paper: t.book.stats(), variants: t.book.variantStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
       curve33: curve(t.book, 33), curve60: curve(t.book, 60),
     })),
+    live: live.state(),
     recentSignals,
   };
 }
@@ -245,8 +260,12 @@ if (DEMO) {
 }
 
 console.log(`[nixon-burst] mulai: burst streaming paper, kalibrasi 4 ambang (longgar/sedang/ketat/ARC) + tier shadow awal5 (5dtk, umur>=60dtk, MC 30-300 SOL), exit ${(cfg.burst_exits_sec ?? [33, 60]).join('/')} dtk, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+{
+  const r = live.executor.readiness();
+  console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL`);
+}
 startMiniApp(cfg.miniapp_port ?? 8788);
-setInterval(() => { for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
+setInterval(() => { live.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
 setInterval(() => report(false), (cfg.burst_report_sec ?? 600) * 1000);
 connect();
 if (SMOKE) {

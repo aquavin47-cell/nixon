@@ -14,6 +14,10 @@ const state = {
     curve33: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
+  live: { readiness: { live: false, dryRun: true, route: 'pumpportal', walletConfigured: false },
+    tier: 'ketat', sizeSol: 0.1, exitSec: 33,
+    risk: { dailyPnlSol: 0, tradesToday: 0, openPositions: 0, killSwitch: false },
+    stats: { candidates: 1, filterPass: 1, filterReject: 0, unverified: 0, orders: 1, exits: 0, riskReject: 0, errors: 0 } },
   recentSignals: [{ tier: 'ARC', mint: 'Mint1111111111111111111111111111111111111', at: Date.now(), features: { w15: { trades: 10, netBuySol: 13.8, buyShare: 1, uniqueBuyers: 9 } } }],
 };
 const html = renderMiniApp(state);
@@ -24,5 +28,8 @@ assert.match(html, /Kalibrasi ambang \+ shadow awal/);
 assert.match(html, /Sinyal live terbaru/);
 assert.match(html, /15000/);
 assert.match(html, /Pengungkapan risiko/);
+assert.match(html, /Kesiapan live \(dormant\)/);
+assert.match(html, /min-width:1024px/);
+assert.match(html, /max-width:1440px/);
 assert.ok(html.length > 5000);
 console.log('miniapp PASS');

@@ -54,5 +54,39 @@
     "minObservedAgeSec": 60,
     "minMcSol": 30,
     "maxMcSol": 300
+  },
+  "burst_live": {
+    "tier": "ketat",
+    "sizeSol": 0.1,
+    "exitSec": 33,
+    "tpPct": null,
+    "slPct": null,
+    "roundTripCostPct": 3,
+    "enrichTimeoutMs": 1500,
+    "enrichCacheSec": 60,
+    "filters": {
+      "minHolders": 100,
+      "maxTop10Pct": 30,
+      "maxLargestPct": 10,
+      "maxDevPct": 1,
+      "maxInsiderPct": 10,
+      "maxTop3BuyerShare": 0.6,
+      "minFeeMcRatio": 0.002,
+      "maxScoreNormalised": 50,
+      "requireAuthoritiesRenounced": true
+    },
+    "risk": {
+      "maxSizeSol": 0.25,
+      "maxOpenPositions": 3,
+      "maxTradesPerDay": 50,
+      "dailyLossLimitSol": 0.5,
+      "maxConsecutiveLosses": 5,
+      "cooldownAfterLossesSec": 1800
+    },
+    "execution": {
+      "route": "pumpportal",
+      "slippagePct": 15,
+      "priorityFeeSol": 0.0005
+    }
   }
 }

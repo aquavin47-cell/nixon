@@ -1,4 +1,4 @@
-# nixon — bot burst streaming (paper)
+# nixon — bot burst streaming (paper default, live dormant)
 
 Sejak 2026-12-11 nixon adalah bot burst streaming. Play lama
 (pullback pasca-migrasi + cooldown swing) dihapus dari jalur aktif atas
@@ -45,8 +45,44 @@ npm test
 npm run smoke
 pm2 restart nixon --update-env
 ```
-Paper saja, tanpa wallet, bukan live trading.
+Paper default. Live dormant, hanya user yang flip (lihat bawah).
 
 
 ## Mini App investor
 Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier shadow awal5, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
+
+## Kesiapan live (sekali jalan, dormant)
+Semua kebutuhan live sudah terpasang supaya tidak test ulang, tapi
+**paper adalah default mutlak**. Mesin order (`src/live.js`) menilai
+sinyal tier terpilih (config `burst_live.tier`, default `ketat`) saja:
+- Filter gratis sebelum order: RugCheck publik tanpa key (holders
+  >=100, top10 di luar pool <=30%, terbesar <=10%, dev <=1%, insider
+  <=10%, mint/freeze authority renounced, score <=50, tidak rugged)
+  + proksi stream jujur: bundler = konsentrasi top3 buyer <=0,6
+  (bundler % ala GMGN tidak tersedia gratis), fee = volume teramati
+  x 1,25% platform, rasio fee/MC >=0,002. Data tidak tersedia =
+  `unverified`: paper boleh jalan berlabel, live ditolak (fail-closed).
+  Enrichment async cache 60 detik, timeout 1,5 detik, tidak memblokir
+  stream; delay keputusan tercatat di log.
+- Risk guard: size 0,1 SOL (maks 0,25), maks 3 posisi, 1 posisi/mint,
+  maks 50 trade/hari, batas rugi harian 0,5 SOL (hari WIB), cooldown
+  30 menit sesudah 5 rugi beruntun.
+- Kill switch: `NIXON_KILL_SWITCH=1` di .env ATAU file `data/KILL`
+  di VPS — memblokir entry baru, exit tetap jalan.
+- Eksekusi: PumpPortal `trade-local` (default, pool pump, fee 0,5%)
+  atau Jupiter (`burst_live.execution.route: "jupiter"`). Transaksi
+  dibangun pihak ketiga, ditandatangani LOKAL, dikirim RPC sendiri
+  (`SOLANA_RPC_URL` / Helius / publik). Private key hanya dari env
+  `SOLANA_PRIVATE_KEY` (base58/JSON array) yang diisi user sendiri di
+  .env VPS — jangan pernah lewat chat, tidak pernah dilog.
+- Exit mekanis 33 detik (config `exitSec`; TP/SL opsional null).
+- Log: `data/burst-live.jsonl` (kandidat, filter reject, risk reject,
+  order, exit, error) + status di Mini App `/api/state` bagian `live`.
+- Flip live HANYA oleh user di .env VPS: `DRY_RUN=false` DAN
+  `LIVE_CONFIRM=SAYA_PAHAM_RISIKO_LIVE` DAN `SOLANA_PRIVATE_KEY=...`,
+  lalu restart. Tanpa dua kunci itu semua order simulasi paper.
+  PnL log tetap model harga stream, bukan fill aktual.
+
+## Mini App responsif
+Mobile seperti semula; desktop >=1024px: lebar 1440px, KPI 4 kolom,
+kartu tier lega, tabel besar; >=1600px tier 5 kolom sejajar.

@@ -7,6 +7,8 @@ export function renderMiniApp(state) {
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#1d3a2a,transparent),#0a0f0d;color:#e8f0ea}
 .wrap{max-width:980px;margin:auto;padding:20px 16px 40px}
+@media(min-width:1024px){.wrap{max-width:1440px;padding:32px 40px 56px}.hero{padding:40px 44px}.sub{max-width:860px;font-size:17px}.grid{grid-template-columns:repeat(4,1fr)}.tiers{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}h2{font-size:24px;margin:36px 0 14px}th,td{padding:13px 14px;font-size:15px}.sig{font-size:15px}}
+@media(min-width:1600px){.wrap{max-width:1680px}.tiers{grid-template-columns:repeat(5,1fr)}}
 .hero{padding:28px 22px;border:1px solid #234034;border-radius:24px;background:linear-gradient(135deg,rgba(20,40,30,.92),rgba(10,18,14,.92));box-shadow:0 20px 60px rgba(0,0,0,.35)}
 .eyebrow{letter-spacing:.22em;font-size:11px;color:#7ee2a8;text-transform:uppercase}
 h1{margin:8px 0 6px;font-size:clamp(32px,7vw,56px);line-height:1}h1 span{color:#7ee2a8}
@@ -36,6 +38,7 @@ svg{width:100%;height:64px;display:block;margin-top:10px}
 <h2>Kalibrasi ambang + shadow awal</h2><section class="tiers" id="tiers"></section>
 <h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
 <p class="s">*Ekstrapolasi dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
+<h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
 <h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
 <div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
 </main>
@@ -74,6 +77,15 @@ function render(){
  }).join('');
  document.getElementById('rows').innerHTML=s.tiers.map(t=>{const a=t.paper.exit33s||{},b=t.paper.exit60s||{};
   return '<tr><td>'+t.name+'</td><td>'+fmt(t.signals,0)+'</td><td>'+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+'</td><td>'+pct(a.wr)+'</td><td class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</td><td class="'+cls(a.totalPnlSol)+'">'+signed(a.totalPnlSol,' SOL')+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td></tr>'}).join('');
+ const L=s.live||{},R=L.readiness||{},RK=L.risk||{},ST=L.stats||{};
+ document.getElementById('live').innerHTML=[
+  ['Mode',R.live?'LIVE':'PAPER','DRY_RUN '+(R.dryRun?'aktif':'mati')+' · route '+(R.route||'—')],
+  ['Tier order',L.tier||'—','size '+fmt(L.sizeSol,2)+' SOL · exit '+fmt(L.exitSec,0)+' dtk'],
+  ['Wallet',R.walletConfigured?'terkonfigurasi':'belum ada',R.walletConfigured?(R.walletPublicKey||'').slice(0,8)+'…':'isi SOLANA_PRIVATE_KEY di .env VPS'],
+  ['Risk hari ini',signed(RK.dailyPnlSol,' SOL'),fmt(RK.tradesToday,0)+' trade · '+fmt(RK.openPositions,0)+' terbuka · kill '+(RK.killSwitch?'AKTIF':'off')],
+  ['Filter',fmt(ST.filterPass,0)+' lolos',fmt(ST.filterReject,0)+' ditolak · '+fmt(ST.unverified,0)+' unverified · '+fmt(ST.candidates,0)+' kandidat'],
+  ['Order',fmt(ST.orders,0),fmt(ST.exits,0)+' exit · '+fmt(ST.riskReject,0)+' risk-reject · '+fmt(ST.errors,0)+' error']
+ ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
  document.getElementById('signals').innerHTML=s.recentSignals.length?s.recentSignals.slice(0,12).map(r=>{
   const w=r.features&&(r.features['w'+(r.windowSec||15)]||r.features.w15)||{};
   return '<div class="sig"><div><div class="mint">'+r.mint+'</div><div class="s">'+new Date(r.at).toLocaleTimeString('id-ID')+' · '+fmt(w.trades,0)+' trade · net buy '+fmt(w.netBuySol,2)+' SOL · buy share '+fmt(w.buyShare,2)+' · buyer unik '+fmt(w.uniqueBuyers,0)+'</div></div><span class="pill">'+r.tier+'</span></div>';
