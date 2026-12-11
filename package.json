@@ -1,15 +1,14 @@
 {
-  "description": "nixon: play pullback pasca-migrasi + play cooldown swing, paper-forward terpisah, Telegram + Mini App. Bukan live trading.",
-  "engines": {
-    "node": ">=22"
-  },
+  "description": "nixon: bot burst streaming pump.fun/PumpSwap, kalibrasi 4 ambang, paper exit 33/60 detik. Bukan live trading.",
+  "engines": { "node": ">=22" },
   "main": "src/index.js",
   "name": "nixon",
   "scripts": {
     "demo": "node src/index.js --demo",
+    "smoke": "node src/index.js --smoke",
     "start": "node src/index.js --nixon",
-    "test": "node test/pullback.test.js && node test/cooldown.test.js && node test/miniapp.test.js && node src/index.js --demo"
+    "test": "node test/burst.test.js && node src/index.js --demo"
   },
   "type": "module",
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

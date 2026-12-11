@@ -1,1 +1,2 @@
-// diganti play momentum 2026-12-06 — file lama tidak dipakai lagi.
+// Stub: play lama dihapus 2026-12-11.
+console.log("stub ok");

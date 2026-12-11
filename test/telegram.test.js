@@ -1,2 +1,2 @@
-// Routing telegram kini diuji di test/pullback.test.js.
-console.log('telegram (di pullback.test) PASS');
+// Stub: play lama dihapus 2026-12-11.
+console.log("stub ok");
