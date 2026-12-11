@@ -80,6 +80,7 @@
       "maxOpenPositions": 3,
       "maxTradesPerDay": 50,
       "dailyLossLimitSol": 0.2,
+      "dailyProfitTargetSol": 1,
       "maxConsecutiveLosses": 5,
       "cooldownAfterLossesSec": 1800
     },

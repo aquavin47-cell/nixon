@@ -175,7 +175,7 @@ export class RiskGuard {
   constructor(cfg = {}, killCheck = () => false) {
     this.cfg = {
       sizeSol: 0.1, maxSizeSol: 0.25, maxOpenPositions: 3,
-      maxTradesPerDay: 50, dailyLossLimitSol: 0.2,
+      maxTradesPerDay: 50, dailyLossLimitSol: 0.2, dailyProfitTargetSol: 1,
       maxConsecutiveLosses: 5, cooldownAfterLossesSec: 1800, ...cfg,
     };
     this.killCheck = killCheck;
@@ -195,6 +195,8 @@ export class RiskGuard {
     if (this.open.has(mint)) reasons.push('mint_sudah_terbuka');
     if (this.tradesToday >= this.cfg.maxTradesPerDay) reasons.push('batas_trade_harian');
     if (this.dailyPnlSol <= -this.cfg.dailyLossLimitSol) reasons.push('batas_rugi_harian_tercapai');
+    if (this.cfg.dailyProfitTargetSol > 0 && this.dailyPnlSol >= this.cfg.dailyProfitTargetSol)
+      reasons.push('target_profit_harian_tercapai');
     if (now < this.cooldownUntil) reasons.push('cooldown_rugi_beruntun');
     return { ok: reasons.length === 0, reasons };
   }

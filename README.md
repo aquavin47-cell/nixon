@@ -88,8 +88,9 @@ sinyal tier terpilih (config `burst_live.tier`, default `awal5`) saja:
   Enrichment async cache 60 detik, timeout 1,5 detik, tidak memblokir
   stream; delay keputusan tercatat di log.
 - Risk guard: size 0,1 SOL (maks 0,25), maks 3 posisi, 1 posisi/mint,
-  maks 50 trade/hari, batas rugi harian 0,2 SOL (hari WIB; modal acuan 0,5 SOL), cooldown
-  30 menit sesudah 5 rugi beruntun.
+  maks 50 trade/hari, batas rugi harian 0,2 SOL (hari WIB; modal acuan 0,5 SOL),
+  target profit harian +1 SOL (PnL harian >= +1 SOL = berhenti entry hari itu;
+  posisi terbuka tetap exit normal), cooldown 30 menit sesudah 5 rugi beruntun.
 - Kill switch: `NIXON_KILL_SWITCH=1` di .env ATAU file `data/KILL`
   di VPS — memblokir entry baru, exit tetap jalan.
 - Eksekusi: PumpPortal `trade-local` (default, pool pump, fee 0,5%)
