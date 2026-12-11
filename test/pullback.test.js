@@ -299,4 +299,9 @@ ok(describeError(netErr) === 'fetch failed (ECONNRESET)', 'sebab fetch failed ta
   ok(!planInvalidation(corrected, bookSnow, 4, cfg).ok, 'repair idempoten: invalidasi kedua ditolak');
   ok(!planInvalidation(tradesSnow, bookSnow, 99, cfg).ok, 'repair posisi tak dikenal ditolak');
 }
+{
+  const t=[{mint:'single',ageDays:60/1440,sources:['new_pools']},{mint:'overlap',ageDays:60/1440,sources:['new_pools','dexscreener']}];
+  const c={single:{phase:'tracking',lastCandleCheckAt:1},overlap:{phase:'tracking',lastCandleCheckAt:999}};
+  ok(selectCandleChecks(t,c,1)[0].mint==='overlap','overlap >=2 sumber dicek sebelum rotasi umur');
+}
 console.log(`pullback ${n} check PASS`);

@@ -87,7 +87,7 @@ export function mergeWatchEntries(existing = {}, incoming = [], cfg = {}, now = 
     refreshed.add(t.mint);
     const prev = watch[t.mint];
     if (prev?.admission === 'admitted') {
-      watch[t.mint] = { ...prev, ...t, admission: 'admitted', admissionPending: false, mcUpdatedAt: now, lastSeen: now };
+      watch[t.mint] = { ...prev, ...t, sources: [...new Set([...(prev.sources||[]), ...(t.sources||[])])], admission: 'admitted', admissionPending: false, mcUpdatedAt: now, lastSeen: now };
       continue;
     }
     const status = admissionStatus(t, cfg);
@@ -96,7 +96,7 @@ export function mergeWatchEntries(existing = {}, incoming = [], cfg = {}, now = 
       admissionRejected++;
       continue;
     }
-    watch[t.mint] = { ...prev, ...t, admission: status, admissionPending: false, mcUpdatedAt: now, lastSeen: now };
+    watch[t.mint] = { ...prev, ...t, sources: [...new Set([...(prev?.sources||[]), ...(t.sources||[])])], admission: status, admissionPending: false, mcUpdatedAt: now, lastSeen: now };
   }
   let expired = 0;
   for (const mint of Object.keys(watch)) {

@@ -150,6 +150,8 @@ export function selectCandleChecks(tokens, tokenState = {}, limit = 24, cfg = {}
   take(eligible.filter((t) => phase(t) === 'waiting' && inZone(t)).sort(byLastCheck));
   take(eligible.filter((t) => nearZone(t)).sort(byDepthThenCheck));
   take(eligible.filter((t) => phase(t) === 'waiting').sort(byLastCheck));
+  // Overlap Charon: muncul >=2 sumber discovery independen -> cek duluan di rotasi umur (operasional, bukan filter entry).
+  take(eligible.filter((t) => (t.sources?.length || 0) >= 2).sort(byLastCheck));
   take(eligible.filter((t) => phase(t) !== 'waiting' && ageMin(t) >= minAgeMin && ageMin(t) <= prioMaxAgeMin).sort(byLastCheck));
   take([...eligible].sort(byLastCheck));
   return picked;

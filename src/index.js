@@ -118,25 +118,26 @@ const geckoJson = (url) => geckoFetchJson(url, { priority: 1, cfg, maxBackoffWai
 // (polling antar-siklus satu-satunya penarik; hemat 6 panggilan/
 // siklus untuk cek candle). Bootstrap tetap menarik.
 async function discoverMints({ cacheOnlyNewPools = false } = {}) {
-  const mints = new Set();
+  const mints = new Set(); const sourceByMint = new Map();
+  const tag=(m,src)=>{mints.add(m); if(!sourceByMint.has(m))sourceByMint.set(m,new Set()); sourceByMint.get(m).add(src);};
   let dexCount = 0;
   for (const url of [
     'https://api.dexscreener.com/token-profiles/latest/v1',
     'https://api.dexscreener.com/token-boosts/top/v1',
     'https://api.dexscreener.com/token-boosts/latest/v1',
   ]) {
-    try { for (const p of await getJson(url)) if (p.chainId === 'solana' && p.tokenAddress) { mints.add(p.tokenAddress); dexCount++; } }
+    try { for (const p of await getJson(url)) if (p.chainId === 'solana' && p.tokenAddress) { tag(p.tokenAddress,'dexscreener'); dexCount++; } }
     catch (e) { console.log(`[nixon-pullback] discovery dexscreener gagal: ${e.message}`); }
     await sleep(300);
   }
   const newPools = await discoverNewPools({ state: pstate, cfg, fetchJson: geckoJson, cacheOnly: cacheOnlyNewPools });
   const gecko = await discoverGecko({ state: pstate, cfg, fetchJson: geckoJson });
   pstate.nextGeckoPage = gecko.nextGeckoPage; saveState();
-  for (const mint of newPools.pools.keys()) mints.add(mint);
-  for (const mint of gecko.pools.keys()) mints.add(mint);
+  for (const mint of newPools.pools.keys()) tag(mint,'new_pools');
+  for (const mint of gecko.pools.keys()) tag(mint,'gecko');
   const youngest = newPools.youngestMin != null ? `, termuda ${newPools.youngestMin.toFixed(1)} menit` : '';
   console.log(`[nixon-pullback] discovery: new_pools halaman ${newPools.fetched.join(',')} -> ${newPools.pools.size} pumpswap${youngest}; dexscreener ${dexCount}; gecko halaman ${gecko.fetched.join(',')} -> ${gecko.pools.size}; total dedupe ${mints.size} mint`);
-  return { mints, newPools: [...newPools.pools.values()] };
+  return { mints, sourceByMint, newPools: [...newPools.pools.values()].map(p=>({...p,sources:[...(sourceByMint.get(p.mint)||['new_pools'])]})) };
 }
 
 // Batch pair DexScreener: venue, MC, harga, volume, umur pair.
@@ -288,7 +289,7 @@ async function runOnce() {
   let bootstrapped = false;
   if (!watched.length) {
     const disc = await discoverMints();
-    const fresh = await enrich(disc.mints);
+    const fresh = (await enrich(disc.mints)).map(t=>({...t,sources:[...(disc.sourceByMint.get(t.mint)||[])]}));
     watched = mergeWatch([...disc.newPools, ...fresh]);
     expired += watched.expired || 0;
     admissionRejected += watched.admissionRejected || 0;
@@ -416,7 +417,7 @@ async function runOnce() {
   // dengan data segar ini; exit-watch 45 detik tetap jalur utama exit.
   if (!bootstrapped) {
     const disc = await discoverMints({ cacheOnlyNewPools: true });
-    const fresh = await enrich(disc.mints);
+    const fresh = (await enrich(disc.mints)).map(t=>({...t,sources:[...(disc.sourceByMint.get(t.mint)||[])]}));
     // Pool new_pools masuk watchlist walau DexScreener belum mengindeksnya;
     // data DexScreener (lebih kaya) menimpa bila ada.
     watched = mergeWatch([...disc.newPools, ...fresh]);
