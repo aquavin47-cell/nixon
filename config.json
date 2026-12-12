@@ -93,7 +93,12 @@
       "slippagePct": 15,
       "priorityFeeSol": 0.0005,
       "confirmTimeoutMs": 20000,
-      "confirmPollMs": 700
+      "confirmPollMs": 200,
+      "buyConfirmWaitMs": 3000,
+      "sellConfirmWaitMs": 6000,
+      "skipPreflight": true,
+      "sendMaxRetries": 2,
+      "parallelSend": true
     },
     "filterNonBlocking": true,
     "prefetchMaxInFlight": 6,
@@ -103,8 +108,8 @@
     "enrichRefreshAfterSec": 20,
     "prefetchRateLimitPauseSec": 15,
     "sellRetryAttempts": 5,
-    "sellRetryDelayMs": 1000,
-    "sellRetrySweepDelayMs": 5000,
+    "sellRetryDelayMs": 400,
+    "sellRetrySweepDelayMs": 2000,
     "buyUnconfirmedMaxWaitSec": 120,
     "pendingSellMaxWaitSec": 90,
     "sellMaxTotalAttempts": 25,
@@ -114,7 +119,10 @@
       40,
       60,
       90
-    ]
+    ],
+    "sellRecheckMs": 1000,
+    "buyRecheckMs": 700,
+    "sellBalancePrefetchMs": 2000
   },
   "burst_continuation": {
     "continuationSec": 3,

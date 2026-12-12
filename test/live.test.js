@@ -797,3 +797,76 @@ console.log(`live.test sell-zero PASS ${n} check`);
   ok(!rg.canOpen('c', 0.1).ok, 'exposure terbuka ikut batas rugi');
   console.log(`live.test audit-tuntas PASS ${n} check`);
 }
+
+// Percepat buy/sell 2026-12-13: baseline paralel build, saldo sell
+// prefetch sebelum deadline, buy tidak menunggu delta SOL, poll
+// konfirmasi rapat, kirim tx identik paralel (anti-dobel utuh).
+{
+  const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+    SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
+    SOLANA_RPC_URLS: 'https://rpc1.example,https://rpc2.example' };
+  const calls = [];
+  let ex;
+  const fetchFn = async (url, opts) => {
+    if (String(url).includes('pumpportal')) {
+      calls.push('build');
+      await new Promise(r => setTimeout(r, 120));
+      const msg = Buffer.concat([Buffer.from([1, 0, 1]), Buffer.from([2]),
+        ex.wallet().pubkeyBytes, Buffer.alloc(32, 7), Buffer.alloc(32, 9), Buffer.from([0])]);
+      const tx = Buffer.concat([Buffer.from([1]), Buffer.alloc(64), msg]);
+      return { ok: true, arrayBuffer: async () => tx };
+    }
+    const body = JSON.parse(opts.body);
+    calls.push(body.method);
+    if (body.method === 'sendTransaction') {
+      calls.push(body.params[1].skipPreflight ? 'skipPreflight' : 'preflight');
+      calls.push(body.params[0]);
+      return { ok: true, json: async () => ({ result: 'sigX' }) };
+    }
+    if (body.method === 'getSignatureStatuses')
+      return { ok: true, json: async () => ({ result: { value: [{ confirmationStatus: 'confirmed', err: null, slot: 1 }] } }) };
+    if (body.method === 'getTransaction') {
+      await new Promise(r => setTimeout(r, 300));
+      return { ok: true, json: async () => ({ result: {
+        transaction: { message: { accountKeys: [ex.wallet().publicKey] } },
+        meta: { preBalances: [500000000], postBalances: [400000000] } } }) };
+    }
+    if (body.method === 'getTokenAccountsByOwner')
+      return { ok: true, json: async () => ({ result: { value: [
+        { account: { data: { parsed: { info: { tokenAmount: { amount: '5000000', decimals: 6 } } } } } }] } }) };
+    throw new Error('method tak dikenal ' + body.method);
+  };
+  ex = new Executor({ env: liveEnv, fetchFn });
+  ok(ex.cfg.confirmPollMs === 200 && ex.cfg.buyConfirmWaitMs === 3000
+    && ex.cfg.sellConfirmWaitMs === 6000, 'default poll rapat + tunggu konfirmasi pendek');
+  // Buy: baseline 120ms paralel build 120ms; delta SOL tidak ditunggu
+  const t0 = Date.now();
+  const baselinePromise = new Promise(r => setTimeout(() => r('0'), 120));
+  const buy = await ex.execute('buy', 'MintSpeed111', { amountSol: 0.1, baselinePromise });
+  const buyMs = Date.now() - t0;
+  ok(buy.confirmation === 'confirmed' && buyMs < 220,
+    `buy baseline paralel build (${buyMs}ms < serial 240ms+)`);
+  ok(!calls.includes('getTransaction') && buy.solDelta === null,
+    'buy tidak menunggu delta SOL (diambil di latar)');
+  ok(buy.timing && buy.timing.buildMs >= 100 && buy.timing.sentAt >= t0
+    && buy.timing.totalMs >= buy.timing.buildMs, 'timing buy tercatat (ukur delay)');
+  const sends = calls.filter(c => typeof c === 'string' && c.length > 100);
+  ok(calls.includes('skipPreflight') && sends.length === 2 && sends[0] === sends[1],
+    'skipPreflight + tx identik dikirim paralel 2 endpoint (signature sama)');
+  // Sell: saldo prefetch segar dipakai, tanpa RPC saldo di deadline
+  calls.length = 0;
+  const sell = await ex.execute('sell', 'MintSpeed111', { baselineRaw: '0',
+    prefetchedBalance: { raw: '5000000', decimals: 6, at: Date.now() } });
+  ok(sell.confirmation === 'confirmed' && sell.timing.balancePrefetched === true
+    && !calls.includes('getTokenAccountsByOwner'),
+    'sell pakai saldo prefetch sebelum deadline, tanpa RPC saldo');
+  ok(sell.solDelta === -0.1, 'sell tetap PnL delta SOL nyata');
+  // Prefetch basi/nol tidak dipakai: baca segar
+  calls.length = 0;
+  const sell2 = await ex.execute('sell', 'MintSpeed111', { baselineRaw: '0',
+    prefetchedBalance: { raw: '0', decimals: 6, at: Date.now() } });
+  ok(sell2.timing.balancePrefetched === false
+    && calls.includes('getTokenAccountsByOwner'),
+    'prefetch nol/basi ditolak, saldo dibaca segar (tidak tutup palsu)');
+  console.log(`live.test speed PASS ${n} check`);
+}

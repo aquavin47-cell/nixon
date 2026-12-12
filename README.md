@@ -90,6 +90,18 @@ amount UI eksak dari saldo (bukan "100%"), pool sell `auto`
 retry (15/25/40/60/90%), dan total percobaan sell dibatasi
 (`sellMaxTotalAttempts` 25) lalu ditandai sellExhausted untuk
 close manual — tidak retry tiap 5 detik selamanya.
+Percepat buy/sell 2026-12-13 (delay terukur di log `timing` +
+`buyDelayMs`/`sellDelayMs` dan rata-rata `execTimingAvgMs` di
+state): poll konfirmasi 200ms di awal (melonggar sesudah 4 dtk),
+buy hanya menunggu konfirmasi 3 dtk dan sell 6 dtk lalu status
+diputuskan timer cek ulang 0,7/1 dtk di latar (bukan sweep 5 dtk,
+bukan blokir 20 dtk), jam exit dari waktu kirim buy, delta SOL
+buy diambil di latar, baseline saldo pra-buy dibaca paralel
+dengan build tx, saldo sell dibaca 2 dtk sebelum deadline
+(prefetch basi/nol ditolak, baca segar), `skipPreflight` +
+kirim tx identik paralel ke endpoint kedua (signature sama,
+anti-dobel utuh: timeout tetap dicek statusnya dulu, tidak
+pernah kirim ulang membabi buta), retry sell 400ms backoff.
 Sisa risiko jujur: sell menjual seluruh saldo mint itu di wallet
 (termasuk sisa lama bila ada), dan PnL delta nyata
 memasukkan rent akun token yang baru kembali sesudah claim manual.
