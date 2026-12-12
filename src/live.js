@@ -190,8 +190,9 @@ export function summarizeRugCheck(report) {
     devPct: devPct == null ? null : +devPct.toFixed(3),
     insiderPct: insiderPct == null ? null : +insiderPct.toFixed(2),
     insiderClusters: (report.insiderNetworks || []).length,
-    // undefined = field tidak ada di report (tidak diketahui),
-    // null = authority memang renounced. Bedakan untuk fail-closed.
+    // undefined = field tidak ada di report (tidak diketahui ->
+    // unverified, diterima paper & live berlabel), null = authority
+    // memang renounced. Authority AKTIF tetap hard-reject.
     mintAuthority: report.mintAuthority,
     freezeAuthority: report.freezeAuthority,
     rugged: report.rugged === undefined ? undefined : !!report.rugged,
@@ -201,8 +202,9 @@ export function summarizeRugCheck(report) {
 
 export async function fetchRugCheck(mint, fetchFn = fetch, timeoutMs = 4000) {
   // Latensi RugCheck publik terukur 0,9-1,6 dtk (2026-12-13): timeout
-  // lama 1,5 dtk membuat banyak prefetch gagal -> null -> kandidat live
-  // ditolak unverified. Prefetch di latar, jadi timeout longgar aman;
+  // lama 1,5 dtk membuat banyak prefetch gagal -> null -> kandidat
+  // unverified (dulu live ditolak; sejak koreksi user 2026-12-13
+  // diterima sama seperti paper). Prefetch di latar, timeout longgar aman;
   // timer unref supaya tidak menahan proses/test.
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs); timer.unref?.();
@@ -239,8 +241,9 @@ export function evaluateFilters(enrich, stream = {}, cfg = {}) {
     if (!enrich.creator) unverified.push('creator_belum_terindeks');
     // Holders token fresh sering belum terindeks RugCheck (0/rendah):
     // dilonggarkan dari hard-reject >=100 menjadi unverified di bawah
-    // minHolders (default 30). Paper jalan berlabel unverified; live
-    // tetap fail-closed karena unverified ditolak di LiveEngine.
+    // minHolders (default 30). Unverified jalan berlabel di paper
+    // DAN live sama persis (koreksi user 2026-12-13: live ikut dry
+    // run, bukan sebaliknya); hanya reasons (hard) yang menolak.
     // Top10/largest hanya dinilai bila holders cukup terindeks,
     // kalau tidak angkanya tidak mewakili distribusi sebenarnya.
     const holdersIndexed = enrich.totalHolders >= f.minHolders;
@@ -762,7 +765,6 @@ export class FilterComparison {
   }
   _keys(c) {
     const keys = [['semua_kandidat']];
-    if (c.liveRejectUnverified) keys.push(['unverified_live_reject', 'Unverified ditolak live (fail-closed)']);
     if (c.pass) {
       keys.push(['lolos_filter']);
       keys.push([c.unverified.length ? 'lolos_unverified' : 'lolos_bersih']);
@@ -839,15 +841,16 @@ export class FilterComparison {
 
 // ---- Mesin kandidat: sinyal tier terpilih -> filter -> risk -> order
 // -> exit mekanis. Di paper semua dicatat sebagai order simulasi;
-// filter gagal = tidak order; unverified = paper boleh, live ditolak.
+// filter hard-reject = tidak order di kedua mode; unverified =
+// diterima paper DAN live sama persis (koreksi user 2026-12-13).
 export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
       tier: 'awal5', sizeSol: 0.1, exitSec: 20, tpPct: null, slPct: null,
       // Versi tes eliminasi 2026-12-12: filter RugCheck pra-hitung/
       // cache, TIDAK memblokir entry (gap harga sinyal->keputusan
-      // -2,68pp sesi 4,71 jam). Cache miss paper = unverified jalan
-      // berlabel; live tetap fail-closed ditolak.
+      // -2,68pp sesi 4,71 jam). Cache miss = unverified jalan
+      // berlabel di paper dan live sama (live ikut dry run).
       filterNonBlocking: true, prefetchMaxInFlight: 6, prefetchMaxQueue: 300,
       // TTL cache dibedakan: lengkap 60dtk, belum terindeks 8dtk,
       // gagal/null 5dtk (dulu semua 60dtk: satu timeout mengunci mint
@@ -904,7 +907,7 @@ export class LiveEngine {
     this.prefetchPausedUntil = 0; this._enrichInFlight = new Map();
     this.stats = { execTiming: { buy: { n: 0, buildMs: 0, sendMs: 0, confirmMs: 0, totalMs: 0 },
         sell: { n: 0, balanceMs: 0, buildMs: 0, sendMs: 0, confirmMs: 0, totalMs: 0 } },
-      candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0, sellZeroBalance: 0, sellExhausted: 0, buyExpired: 0, paperUnverifiedOrders: 0, paperCleanOrders: 0 };
+      candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0, sellZeroBalance: 0, sellExhausted: 0, buyExpired: 0, paperUnverifiedOrders: 0, paperCleanOrders: 0, unverifiedOrders: 0, cleanOrders: 0 };
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
@@ -941,6 +944,7 @@ export class LiveEngine {
           pendingSell: p.pendingSell || null, pendingSellAt: p.pendingSellAt || null,
           sellExhausted: !!p.sellExhausted, buyExpired: !!p.buyExpired,
           baselineRaw: p.baselineRaw ?? null, intent: !!p.intent,
+          unverified: p.unverified || [],
         })),
         risk: { day: this.risk.day, dailyPnlSol: this.risk.dailyPnlSol,
           tradesToday: this.risk.tradesToday,
@@ -1216,7 +1220,8 @@ export class LiveEngine {
   }
   // Nilai cache segar saja, sinkron: keputusan entry tidak menunggu
   // jaringan. Miss memicu prefetch prioritas sinyal untuk berikutnya.
-  // Cache kedaluwarsa TIDAK dilayani (fail-closed live utuh); cache
+  // Cache kedaluwarsa TIDAK dilayani (kandidat jadi unverified,
+  // diterima paper & live berlabel, prefetch dipicu); cache
   // lengkap yang menua dilayani sambil refresh di latar.
   _enrichCached(mint) {
     const c = this.enrichCache.get(mint);
@@ -1262,12 +1267,14 @@ export class LiveEngine {
       return this._rec('filter_reject', base);
     }
     if (verdict.unverified.length) {
+      // Koreksi user 2026-12-13: live ikut dry run. Unverified
+      // (cache miss / RugCheck belum terindeks) DITERIMA di live
+      // sama seperti paper, berlabel di filter.unverified log
+      // order_open + stats; bukan ditolak fail-closed. Yang tetap
+      // menolak di kedua mode hanya hard reasons di atas
+      // (rugged/dev/top10/largest/insider/authority aktif/score/
+      // top3/fee) dan risk/kill/balance gate di bawah.
       this.stats.unverified++;
-      if (this.executor.mode.live) {
-        this.stats.filterReject++;
-        if (compare) { compare.liveRejectUnverified = true; compare.reasons = ['unverified_live_fail_closed', ...verdict.unverified]; }
-        return this._rec('filter_reject', { ...base, reasons: ['unverified_live_fail_closed', ...verdict.unverified] });
-      }
     }
     this.stats.filterPass++;
     if (this.executor.mode.live && (this._stateHalt || this._persistOk === false || !this.executor.wallet())) {
@@ -1310,7 +1317,8 @@ export class LiveEngine {
       const intent = { mint: sig.mint, tier: tierName, openedAt: sig.at || buyStartedAt,
         entryPriceSol: base.entryPriceSol, entryMcSol: mcSolFromPrice(base.entryPriceSol),
         sizeSol: this.cfg.sizeSol, order: null, buySolDelta: null,
-        buySentAt: buyStartedAt, buyUnconfirmed: true, intent: true, baselineRaw };
+        buySentAt: buyStartedAt, buyUnconfirmed: true, intent: true, baselineRaw,
+        unverified: [...verdict.unverified] };
       this.positions.set(sig.mint, intent);
       baselinePromise.then(v => { baselineRaw = v; intent.baselineRaw = v; });
       this._persistLiveState();
@@ -1377,9 +1385,12 @@ export class LiveEngine {
     this._recordTiming('buy', order);
     this._scheduleBalanceRefresh();
     if (compare) compare.ordered = true;
-    if (!this.executor.mode.live) {
-      if (verdict.unverified.length) this.stats.paperUnverifiedOrders++;
-      else this.stats.paperCleanOrders++;
+    if (verdict.unverified.length) {
+      this.stats.unverifiedOrders = (this.stats.unverifiedOrders || 0) + 1;
+      if (!this.executor.mode.live) this.stats.paperUnverifiedOrders++;
+    } else {
+      this.stats.cleanOrders = (this.stats.cleanOrders || 0) + 1;
+      if (!this.executor.mode.live) this.stats.paperCleanOrders++;
     }
     const pos = { mint: sig.mint, tier: tierName,
       // Jam exit dari fill (live) / sinyal (paper), bukan sinyal live
@@ -1392,7 +1403,8 @@ export class LiveEngine {
       entryPriceSol: base.entryPriceSol, entryMcSol: mcSolFromPrice(base.entryPriceSol),
       sizeSol: this.cfg.sizeSol, order, baselineRaw,
       buySolDelta: order.solDelta ?? null, buySentAt: buyStartedAt,
-      buyUnconfirmed: order.confirmation === 'timeout' };
+      buyUnconfirmed: order.confirmation === 'timeout',
+      unverified: [...verdict.unverified] };
     this.positions.set(sig.mint, pos);
     this._scheduleExit(pos);
     if (pos.buyUnconfirmed) this._scheduleBuyCheck(pos);
@@ -1414,7 +1426,7 @@ export class LiveEngine {
       virtualQuoteReserves: sig.virtualQuoteReserves ?? null,
       feeBps: sig.feeBps ?? null,
       slippagePct: this.cfg.execution?.slippagePct ?? 15 });
-    return this._rec('order_open', { ...base, entryMcSol: pos.entryMcSol,
+    return this._rec('order_open', { ...base, unverified: [...verdict.unverified], entryMcSol: pos.entryMcSol,
       sizeSol: this.cfg.sizeSol, order, dryRunPreview: preview,
       buyDelayMs: order.timing?.sentAt && sig.at ? order.timing.sentAt - sig.at : null });
   }
@@ -1628,6 +1640,7 @@ export class LiveEngine {
         exitMcSol: mcSolFromPrice(priceSol),
         holdSec: +((closedAt - pos.openedAt) / 1000).toFixed(1), reason: pos.exitReason,
         alreadyEmpty: !!order.alreadyEmpty, buyExpired: !!pos.buyExpired, pnlModel,
+        unverified: pos.unverified || [],
         sellAttempts: pos.sellAttempts || 0,
         grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
         pnlSol: +pnlSol.toFixed(6) });
@@ -1639,6 +1652,7 @@ export class LiveEngine {
         holdSec: +((closedAt - pos.openedAt) / 1000).toFixed(1),
         grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
         pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
+        unverified: pos.unverified || [],
         sellAttempts: pos.sellAttempts || 0,
         // Delay sell nyata: deadline exit -> tx sell terkirim.
         sellDelayMs: order.timing?.sentAt
@@ -1806,6 +1820,7 @@ export class LiveEngine {
         priceStale: !lastPriceAt || now - lastPriceAt > 10000,
         pendingSellSignature: p.pendingSell?.signature || null,
         sellExhausted: !!p.sellExhausted,
+        unverified: p.unverified || [],
         restored: !!p.restored,
         ageSec: +Math.max(0, (now - p.openedAt) / 1000).toFixed(1),
         exitInSec: +Math.max(0, this.cfg.exitSec - (now - p.openedAt) / 1000).toFixed(1),

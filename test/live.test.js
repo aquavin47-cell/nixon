@@ -256,7 +256,7 @@ console.log(`live.test PASS ${n} check`);
 console.log(`live.test balance PASS ${n} check`);
 
 // Prefetch/cache RugCheck 2026-12-13: prioritas, TTL gagal pendek,
-// refresh-ahead, jeda 429, live fail-closed utuh.
+// refresh-ahead, jeda 429, live terima unverified seperti paper.
 {
   // Antrean prioritas: penuh -> prioritas rendah digusur yang tinggi
   const eng = new LiveEngine({ cfg: { tier: 'awal5', prefetchMaxInFlight: 1, prefetchMaxQueue: 2 },
@@ -322,7 +322,9 @@ console.log(`live.test balance PASS ${n} check`);
     'antrean jalan lagi sesudah jeda 429');
 }
 {
-  // Live fail-closed UTUH: cache miss tetap ditolak, tidak order
+  // Koreksi user 2026-12-13: live ikut dry run — cache miss
+  // unverified DITERIMA live sama seperti paper (berlabel),
+  // bukan ditolak unverified_live_fail_closed.
   const logs = [];
   const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
     SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
@@ -330,14 +332,54 @@ console.log(`live.test balance PASS ${n} check`);
     env: liveEnv, log: r => logs.push(r),
     fetchFn: async (url, opts) => opts?.method === 'POST'
       ? { ok: true, json: async () => ({ result: { value: 500000000 } }) }
-      : new Promise(() => {}) });
+      : new Promise(() => {}) }); // RugCheck menggantung: cache miss
+  eng.executor.walletBalance = { sol: 1, lamports: 1000000000, at: Date.now(), error: null };
+  let buyCalls = 0;
+  eng.executor.execute = async (action, mint) => { buyCalls++;
+    return { simulated: false, route: 'pumpportal', action, mint,
+      signature: 'buyUnverifiedSig', confirmation: 'confirmed',
+      timing: { sentAt: Date.now(), buildMs: 1, sendMs: 1, confirmMs: 1, totalMs: 3 } }; };
+  eng.executor.txSolDelta = async () => -0.102;
   const mint = 'MintLiveMiss111111111111111111111111111';
   for (let i = 0; i < 10; i++)
     eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
   await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
-  const rej = logs.find(l => l.event === 'filter_reject');
-  ok(eng.stats.orders === 0 && rej.reasons.includes('unverified_live_fail_closed'),
-    'live cache miss tetap fail-closed ditolak');
+  const open = logs.find(l => l.event === 'order_open');
+  ok(buyCalls === 1 && eng.stats.orders === 1 && eng.positions.has(mint)
+    && eng.stats.filterReject === 0
+    && !logs.some(l => l.event === 'filter_reject'),
+    'live cache miss unverified diterima order seperti paper');
+  ok(open && open.unverified.includes('rugcheck_tidak_tersedia')
+    && open.filter.unverified.includes('rugcheck_tidak_tersedia')
+    && eng.stats.unverified === 1 && eng.stats.unverifiedOrders === 1
+    && eng.positions.get(mint).unverified.includes('rugcheck_tidak_tersedia'),
+    'unverified live berlabel di log/posisi/statistik, bukan diam-diam');
+  ok(eng.state().openPositions[0].unverified.includes('rugcheck_tidak_tersedia'),
+    'state posisi live menampilkan label unverified');
+  clearTimeout(eng.positions.get(mint).exitTimer);
+  clearInterval(eng._balanceTimer);
+}
+{
+  // Yang dilonggarkan HANYA unverified: hard-reject filter tetap
+  // menolak live (dev besar), sama seperti paper.
+  const logs = [];
+  const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+    SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
+  const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 },
+    env: liveEnv, log: r => logs.push(r), enrichmentEnabled: false,
+    fetchFn: async () => ({ ok: true, json: async () => ({ result: { value: 500000000 } }) }) });
+  eng.executor.walletBalance = { sol: 1, lamports: 1000000000, at: Date.now(), error: null };
+  let buyCalls = 0;
+  eng.executor.execute = async () => { buyCalls++; throw new Error('tidak boleh order'); };
+  const mint = 'MintLiveDev1111111111111111111111111111';
+  eng.enrichCache.set(mint, { at: Date.now(), ttlMs: 60000,
+    value: { ...enrich, devPct: 5 } });
+  for (let i = 0; i < 10; i++)
+    eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
+  await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
+  ok(buyCalls === 0 && eng.stats.orders === 0 && eng.stats.filterReject === 1
+    && logs.find(l => l.event === 'filter_reject').filter.reasons.some(r => r.startsWith('dev_')),
+    'hard-reject dev tetap menolak live, hanya unverified yang diterima');
   clearInterval(eng._balanceTimer);
 }
 console.log(`live.test prefetch PASS ${n} check`);
@@ -433,7 +475,7 @@ console.log(`live.test sell-retry PASS ${n} check`);
   const exRpc = new Executor({ env: { SOLANA_RPC_URLS: 'https://a.example, https://b.example' },
     fetchFn: async () => { throw new Error('x'); } });
   ok(exRpc.rpcUrl === 'https://a.example', 'SOLANA_RPC_URLS ambil pertama');
-  // Filter: largest/score hilang = unverified (live fail-closed)
+  // Filter: largest/score hilang = unverified berlabel (diterima kedua mode)
   const miss = evaluateFilters({ ...enrich, largestPct: null, scoreNormalised: null }, stream);
   ok(miss.unverified.includes('largest_belum_terindeks')
     && miss.unverified.includes('score_belum_terindeks'), 'largest/score hilang unverified');
@@ -485,7 +527,7 @@ console.log(`live.test sell-retry PASS ${n} check`);
     for (let i = 0; i < 10; i++)
       eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
   };
-  const warm = async (eng, ...mints) => { // isi cache RugCheck (live fail-closed)
+  const warm = async (eng, ...mints) => { // isi cache RugCheck bersih
     for (const m of mints) eng.prefetch(m, 90);
     await new Promise(r => setTimeout(r, 10));
   };
