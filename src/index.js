@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
 import { parsePumpEvent } from './burst-event.js';
+import { parsePumpSwapEvent, parseCreatePoolEvent, parsePoolAccount, PoolMintCache, WSOL_MINT } from './pumpswap.js';
 import { renderMiniApp } from './miniapp.js';
 import { LiveEngine } from './live.js';
 
@@ -49,7 +50,16 @@ const tiers = TIERS.map(t => ({
   signals: 0, mints: new Set(), uniqueBase: 0, lastSignalAt: null,
 }));
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
-const stats = { pumpswapFetch: PUMPSWAP_FETCH, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
+// Decode log PumpSwap (adaptasi pump-swap-sdk/IDL, 2026-12-12): event
+// Buy/Sell didekode dari log tanpa getTransaction per trade; mint
+// diresolve cache pool->mint (CreatePoolEvent / fetch akun Pool sekali
+// per pool). Default MATI: universe awal5 tidak berubah sampai user
+// menyalakan BURST_PUMPSWAP_LOG=1 di .env VPS (persiapan ala choomr,
+// token lama PumpSwap; paper tetap, Helius free logsSubscribe cukup).
+const PUMPSWAP_LOG = /^(1|true|yes|on)$/i.test(String(process.env.BURST_PUMPSWAP_LOG ?? '').trim())
+  || cfg.burst_pumpswap_log_decode === true;
+const poolCache = new PoolMintCache(cfg.burst_memory?.maxTrackedMints ?? 4000);
+const stats = { pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: 0, pumpswapUnknownPool: 0, pumpswapNonSolQuote: 0, poolCacheSize: 0, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
 const recentSignals = [];
 // Mesin kesiapan live DORMANT: paper default, order simulasi tier
 // terpilih (config burst_live) sesudah filter holder/dev/bundler/fee
@@ -99,7 +109,7 @@ function report(final = false) {
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   const out = {
     at: new Date().toISOString(), final, elapsedSec: +elapsedSec.toFixed(1),
-    endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, tradesParsed: stats.trades,
+    endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: stats.pumpswapDecoded, pumpswapUnknownPool: stats.pumpswapUnknownPool, poolCacheSize: poolCache.size, queueLength: queue.length, notifications: stats.notifications, tradesParsed: stats.trades,
     fetched: stats.fetched, fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue,
     live: live.state(), memory: memoryInfo(),
     tiers: tiers.map(t => ({
@@ -125,7 +135,7 @@ function stateJson() {
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   return {
     play: 'burst-streaming', paper: true, startedAt: stats.startedAt, updatedAt: Date.now(),
-    endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
+    endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: stats.pumpswapDecoded, pumpswapUnknownPool: stats.pumpswapUnknownPool, poolCacheSize: poolCache.size, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
     fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt, memory: memoryInfo(),
     tiers: tiers.map(t => ({
       name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
@@ -197,15 +207,48 @@ function pumpQueue() {
     })();
   }
 }
+// Resolve mint pool sekali per pool via getMultipleAccounts akun Pool
+// (layout IDL, batch 100/request), bukan getTransaction per trade dan
+// bukan getAccountInfo per pool (kena rate limit RPC publik, terbukti
+// smoke 2026-12-12: 6.902 event terdecode/25dtk, cache hanya 2).
+// Antrean pool tak dikenal dibatasi; gagal = dicoba lagi batch berikut.
+const poolQueue = new Set();
+let poolBatchBusy = false;
+function resolvePool(httpUrl, pool) {
+  if (!pool || poolCache.get(pool) || poolQueue.size >= 2000) return;
+  poolQueue.add(pool);
+  if (poolBatchBusy) return;
+  poolBatchBusy = true;
+  setTimeout(async () => {
+    try {
+      while (poolQueue.size) {
+        const batch = [...poolQueue].slice(0, 100);
+        for (const x of batch) poolQueue.delete(x);
+        const r = await fetch(httpUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getMultipleAccounts',
+            params: [batch, { encoding: 'base64', commitment: 'confirmed' }] }),
+          signal: AbortSignal.timeout(10000) });
+        const j = await r.json();
+        const values = j?.result?.value || [];
+        values.forEach((v, i) => {
+          const info = v?.data?.[0] && parsePoolAccount(Buffer.from(v.data[0], 'base64'));
+          if (info) poolCache.set(batch[i], info);
+        });
+        if (!values.length) break; // rate limit/error: berhenti, event berikut antre lagi
+      }
+    } catch { /* event berikutnya antre lagi */ }
+    finally { poolBatchBusy = false; }
+  }, 500);
+}
 function connect() {
   const ep = endpoints[endpointIdx % endpoints.length];
   stats.endpoint = ep.name;
-  console.log(`[nixon-burst] connect ${ep.name} logsSubscribe ${PUMPSWAP_FETCH ? 'pump.fun+PumpSwap(fetch)' : 'pump.fun saja (decode log)'}`);
+  console.log(`[nixon-burst] connect ${ep.name} logsSubscribe ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap(decode log)' : PUMPSWAP_FETCH ? 'pump.fun+PumpSwap(fetch)' : 'pump.fun saja (decode log)'}`);
   ws = new WebSocket(ep.ws);
   let id = 1;
   ws.onopen = () => {
     reconnectMs = 1000;
-    for (const program of PUMPSWAP_FETCH ? [PUMP_FUN, PUMP_SWAP] : [PUMP_FUN])
+    for (const program of (PUMPSWAP_FETCH || PUMPSWAP_LOG) ? [PUMP_FUN, PUMP_SWAP] : [PUMP_FUN])
       ws.send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'logsSubscribe', params: [{ mentions: [program] }, { commitment: 'processed' }] }));
   };
   ws.onmessage = ev => {
@@ -215,6 +258,25 @@ function connect() {
     stats.notifications++;
     const pumpEv = parsePumpEvent(value.logs || [], value.signature);
     if (pumpEv) { stats.classified++; processTrade(pumpEv); return; }
+    if (PUMPSWAP_LOG) {
+      const created = parseCreatePoolEvent(value.logs || []);
+      if (created) { poolCache.set(created.pool, created); return; }
+      const swapEv = parsePumpSwapEvent(value.logs || [], value.signature);
+      if (swapEv) {
+        stats.classified++; stats.pumpswapDecoded++;
+        const info = poolCache.get(swapEv.pool);
+        if (!info) { stats.pumpswapUnknownPool++; resolvePool(ep.http, swapEv.pool); return; }
+        if (info.quoteMint !== WSOL_MINT) { stats.pumpswapNonSolQuote++; return; }
+        processTrade({ mint: info.baseMint, owner: swapEv.owner, side: swapEv.side,
+          sol: swapEv.sol, tokens: swapEv.tokens, priceSol: swapEv.priceSol,
+          pool: swapEv.pool, poolBaseReservesRaw: swapEv.poolBaseReservesRaw,
+          poolQuoteReservesRaw: swapEv.poolQuoteReservesRaw,
+          virtualQuoteReserves: swapEv.virtualQuoteReserves, feeBps: swapEv.feeBps,
+          slot: null, blockTime: swapEv.timestamp ? swapEv.timestamp * 1000 : null,
+          signature: swapEv.signature, source: 'pumpswap-event' });
+        return;
+      }
+    }
     if (!PUMPSWAP_FETCH) return;
     const side = classifyLogs(value.logs || []);
     if (!side) return;
@@ -261,7 +323,7 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

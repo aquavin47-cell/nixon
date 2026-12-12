@@ -72,6 +72,34 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
 - Log: `data/burst-signals.jsonl`, laporan kalibrasi tiap 10 menit
   `data/burst-calib.jsonl` (sinyal, ekstrapolasi/hari, WR, expectancy).
 
+## Adaptasi repo Rikitan (2026-12-12, paper)
+Dibaca v0idum/pump-swap-sdk, pump-fun/pump-public-docs, dan
+chainstacklabs/pumpclaw; instruksi install repo tidak diikuti, tanpa
+dependensi baru. Yang diambil ke `src/pumpswap.js`:
+- Decoder BuyEvent/SellEvent PumpSwap dari log (layout IDL pump_amm +
+  tests/swap_math.rs SDK): pool/user/reserves/fee bps/virtual quote
+  reserves. Event tidak membawa base_mint, jadi mint diresolve cache
+  pool->mint dari CreatePoolEvent atau fetch akun Pool sekali per pool
+  — bukan getTransaction per trade (429 di RPC publik). Aktif hanya
+  bila `BURST_PUMPSWAP_LOG=1` di .env VPS (config
+  `burst_pumpswap_log_decode`, default mati, universe awal5 tidak
+  berubah). Ini persiapan universe token lama ala choomr; logsSubscribe
+  standar Helius free cukup, enhanced WebSocket tidak dibutuhkan.
+  Statistik `pumpswapDecoded/pumpswapUnknownPool/poolCacheSize` di
+  laporan kalibrasi + `/api/state`.
+- Math quote constant-product PumpSwap dengan fee per komponen
+  dibulatkan ke atas (lp/protocol/creator/cashback/buyback, total
+  tiered 30-125 bps), effective quote reserves = vault +
+  virtual_quote_reserves (i128 bisa negatif), MC lamports =
+  supply x effective_quote / base_reserve. Bonding curve: virtual
+  token awal 1,073 miliar, virtual SOL 30, MC awal ~27,96 SOL,
+  progres curve = fraksi real token terjual, Global fee 100 bps
+  (creator fee tiered terpisah).
+- Pola dry-run pumpclaw: preview quote/fee/slippage (`dryRunPreview`)
+  dicatat di log `order_open` paper sebelum order dianggap jalan;
+  hanya log, tidak mengubah filter/risk/keputusan. Tanpa reserves
+  pool preview memakai harga spot dan dilabeli jujur.
+
 ## Jalan
 ```
 npm test

@@ -9,7 +9,7 @@
     "demo": "node src/index.js --demo",
     "smoke": "node src/index.js --smoke",
     "start": "node src/index.js --nixon",
-    "test": "node test/burst.test.js && node test/live.test.js && node test/miniapp.test.js && node src/index.js --demo"
+    "test": "node test/burst.test.js && node test/live.test.js && node test/pumpswap.test.js && node test/miniapp.test.js && node src/index.js --demo"
   },
   "type": "module",
   "version": "0.2.0"

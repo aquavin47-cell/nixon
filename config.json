@@ -110,5 +110,6 @@
     "maxMomentumPct": 15,
     "minUniqueBuyers": 3,
     "exitSec": 33
-  }
+  },
+  "burst_pumpswap_log_decode": false
 }

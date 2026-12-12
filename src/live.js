@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { base58 } from './burst-event.js';
+import { dryRunPreview } from './pumpswap.js';
 
 const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 export function base58Decode(str) {
@@ -560,7 +561,16 @@ export class LiveEngine {
     const pos = { mint: sig.mint, tier: tierName, openedAt: Date.now(),
       entryPriceSol: base.entryPriceSol, sizeSol: this.cfg.sizeSol, order };
     this.positions.set(sig.mint, pos);
-    return this._rec('order_open', { ...base, sizeSol: this.cfg.sizeSol, order });
+    // Pola dry-run pumpclaw: preview quote/fee/slippage dicatat sebelum
+    // order dianggap jalan; hanya log, tidak mengubah keputusan.
+    const preview = dryRunPreview({ side: 'buy', sizeSol: this.cfg.sizeSol,
+      priceSol: base.entryPriceSol,
+      poolBaseReservesRaw: sig.poolBaseReservesRaw ?? null,
+      poolQuoteReservesRaw: sig.poolQuoteReservesRaw ?? null,
+      virtualQuoteReserves: sig.virtualQuoteReserves ?? null,
+      feeBps: sig.feeBps ?? null,
+      slippagePct: this.cfg.execution?.slippagePct ?? 15 });
+    return this._rec('order_open', { ...base, sizeSol: this.cfg.sizeSol, order, dryRunPreview: preview });
   }
   async _close(pos, priceSol, reason, now = Date.now()) {
     if (!this.positions.has(pos.mint)) return;
