@@ -34,8 +34,11 @@ npm test
 npm run smoke
 pm2 restart nixon --update-env
 ```
-Mini App port 8788 (saldo paper, posisi open/close + MC,
-expectancy exit 20, tabel trigger/bundle/filter dinilai exit 20).
+Mini App port 8788, angka utama sederhana: saldo, PnL hari ini,
+trade hari ini. Mode paper saldo = saldo paper order; mode LIVE
+saldo = saldo SOL wallet on-chain (getBalance RPC, sinkron ±10 dtk
++ sesudah order, badge LIVE). Detail performa (expectancy/PnL
+sinyal, tabel trigger/bundle/filter exit 20) tetap di lipatan.
 Stream logsSubscribe pump.fun decode log (tanpa fetch per trade);
 PumpSwap decode log opsional default mati (`BURST_PUMPSWAP_LOG=1`).
 

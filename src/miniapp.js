@@ -3,7 +3,7 @@ export function renderMiniApp(state) {
   const init = JSON.stringify(state).replace(/</g, '\\u003c');
   return `<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>NIXON Burst — Paper Dashboard</title>
+<title>NIXON Burst — Dashboard</title>
 <style>
 :root{--ink:#17233b;--muted:#5b6b82;--teal:#0e9f8a;--violet:#6c5ce7;--coral:#f2604c;--amber:#f5a623;--sky:#2f80ed;--line:#e3e9f4}
 *{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);background:radial-gradient(900px 480px at 90% -10%,#ffe9c9,transparent),radial-gradient(800px 460px at -10% 0%,#d9f4ec,transparent),linear-gradient(180deg,#f6f8fd,#eef3fb)}
@@ -43,14 +43,14 @@ details h2{margin-top:10px}
 </style></head><body><main class="wrap">
 <section class="hero"><div class="eyebrow">Solana · Pump.fun / PumpSwap · Streaming</div>
 <h1>NIXON <span>BURST</span></h1>
-<p class="sub">Tier awal5 · exit 20 detik · paper sesi ini (versi tes eliminasi)</p>
-<span class="badge">PAPER TRADING — bukan live, bukan janji profit</span>
+<p class="sub" id="subtitle">Tier awal5 · exit 20 detik</p>
+<span class="badge" id="modebadge">PAPER TRADING — bukan live, bukan janji profit</span>
 <p class="s"><span class="live">Live feed</span> · diperbarui tiap 15 detik · <span id="updated"></span></p>
 <p class="s" id="feed"></p></section>
 <div class="note" id="waiting" style="display:none"></div>
 <section class="grid" id="kpis"></section>
 <h2>Tier awal5</h2><section class="tiers" id="tiers"></section>
-<h2>Posisi &amp; trade terakhir (order paper)</h2><section class="card">
+<h2 id="posheading">Posisi &amp; trade terakhir</h2><section class="card">
 <div class="k">Posisi terbuka</div><div id="openpos"></div>
 <div class="k" style="margin-top:14px">Trade close terakhir</div><div id="closedtrades"></div>
 <p class="s" id="balance-note"></p></section>
@@ -66,7 +66,7 @@ details h2{margin-top:10px}
 </details><details><summary>Sinyal terbaru</summary><h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
 </details><details id="prevwrap" style="display:none"><summary>Sesi sebelumnya (sebelum restart)</summary><div id="prev"></div>
 <p class="s">Angka sesi sebelumnya hanya untuk konteks sesudah restart; tidak dicampur ke statistik sesi berjalan di atas.</p></details>
-<div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
+<div class="note" id="risknote"><strong>Pengungkapan risiko:</strong> hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
 </main>
 <script>
 let state=${init};
@@ -97,14 +97,31 @@ function render(){
    return '<div class="sig"><div><strong>'+t.name+'</strong><div class="s">'+fmt(t.signals,0)+' sinyal · exit 20s n='+fmt(c.n,0)+' exp '+signed(c.expectancyNetPct)+' · exit 33s n='+fmt(a.n,0)+' WR '+pct(a.wr)+' exp '+signed(a.expectancyNetPct)+' PnL '+signed(a.totalPnlSol,' SOL')+' · exit 60s n='+fmt(b.n,0)+' exp '+signed(b.expectancyNetPct)+'</div></div></div>';}).join('');
  } else pw.style.display='none';
  const up=Math.max(0,(s.updatedAt-s.startedAt)/1000);
- const t0=s.tiers[0]||{},a0=(t0.paper||{}).exit20s||{},rk=(s.live||{}).risk||{};
+ const t0=s.tiers[0]||{},rk=(s.live||{}).risk||{};
  const PB=(s.live||{}).paperBalance||{};
+ const BAL=(s.live||{}).balance||{mode:'paper',sol:PB.balanceSol,startSol:PB.startSol,realizedPnlSol:PB.realizedPnlSol};
+ const isLive=BAL.mode==='live'||((s.live||{}).readiness||{}).live===true;
+ document.getElementById('subtitle').textContent='Tier awal5 · exit 20 detik · '+(isLive?'LIVE sesi ini':'paper sesi ini')+' (versi tes eliminasi)';
+ const badge=document.getElementById('modebadge');
+ badge.textContent=isLive?'LIVE — uang sungguhan, saldo wallet on-chain':'PAPER TRADING — bukan live, bukan janji profit';
+ badge.style.background=isLive?'#f2604c':'#ffd166';badge.style.color=isLive?'#fff':'#5c3d00';
+ document.getElementById('posheading').textContent='Posisi & trade terakhir (order '+(isLive?'live':'paper')+')';
+ document.getElementById('risknote').innerHTML=isLive
+  ?'<strong>Mode LIVE:</strong> saldo di atas adalah saldo SOL wallet on-chain (getBalance RPC, diperbarui berkala), bukan simulasi. PnL hari ini dari order bot sesi/hari ini; saldo wallet juga berubah oleh fee transaksi dan transfer di luar bot. Memecoin sangat volatil; modal dapat hilang seluruhnya.'
+  :'<strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.';
+ // Angka utama disederhanakan (permintaan user 2026-12-13): cukup
+ // saldo, PnL hari ini, trade/posisi. PnL sinyal & expectancy ada di
+ // Detail performa, tidak lagi di baris utama supaya tidak rancu
+ // dengan PnL order.
+ const balLabel=isLive?'Saldo wallet':'Saldo paper';
+ const balValue=BAL.sol==null?(BAL.error?'gagal dibaca':'memuat…'):fmt(BAL.sol,4)+' SOL';
+ const balSub=isLive
+  ?('on-chain · '+(BAL.walletPublicKey?BAL.walletPublicKey.slice(0,8)+'…':'wallet')+(BAL.updatedAt?' · diperbarui '+fmt(BAL.ageSec,0)+' dtk lalu':'')+(BAL.error?' · error: '+BAL.error:''))
+  :('modal acuan '+fmt(BAL.startSol,2)+' · PnL order sesi ini '+signed(BAL.realizedPnlSol,' SOL'));
  document.getElementById('kpis').innerHTML=[
-  ['Saldo paper',fmt(PB.balanceSol,4)+' SOL','modal acuan '+fmt(PB.startSol,2)+' · PnL order sesi ini '+signed(PB.realizedPnlSol,' SOL')],
-  ['PnL sinyal 20s','<span class="'+cls(a0.totalPnlSol)+'">'+signed(a0.totalPnlSol,' SOL')+'</span>','n='+fmt(a0.n,0)+' · WR '+pct(a0.wr)],
-  ['Expectancy 20s','<span class="'+cls(a0.expectancyNetPct)+'">'+signed(a0.expectancyNetPct)+'</span>','sesudah biaya model'],
-  ['Sinyal',fmt(total,0),(up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam')+' · '+fmt(t0.open,0)+' terbuka'],
-  ['Risk hari ini','<span class="'+cls(rk.dailyPnlSol)+'">'+signed(rk.dailyPnlSol,' SOL')+'</span>',fmt(rk.tradesToday,0)+' trade order']
+  [balLabel,balValue,balSub],
+  ['PnL hari ini','<span class="'+cls(rk.dailyPnlSol)+'">'+signed(rk.dailyPnlSol,' SOL')+'</span>','dari order '+(isLive?'live':'paper')+' hari ini (WIB)'],
+  ['Trade hari ini',fmt(rk.tradesToday,0),fmt(rk.openPositions,0)+' posisi terbuka · sesi '+(up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam')]
  ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
  document.getElementById('tiers').innerHTML=s.tiers.map(t=>{
   const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};
@@ -136,7 +153,9 @@ function render(){
  document.getElementById('closedtrades').innerHTML=CT.length?CT.slice(0,10).map(p=>
   '<div class="sig"><div><div class="mint">'+p.mint+'</div><div class="s">close '+new Date(p.closedAt).toLocaleTimeString('id-ID')+' · hold '+fmt(p.holdSec,0)+' dtk · size '+fmt(p.sizeSol,2)+' SOL · MC '+fmt(p.entryMcSol,1)+' → '+fmt(p.exitMcSol,1)+' SOL'+(p.reason==='time_last_known'?' · harga terakhir (stale)':'')+'</div></div><span class="pill '+cls(p.netPct)+'">'+signed(p.netPct)+' · '+signed(p.pnlSol,' SOL')+'</span></div>').join('')
   :'<p class="s">Belum ada trade close sesi ini.</p>';
- document.getElementById('balance-note').textContent='Saldo paper = modal acuan '+fmt(PB.startSol,2)+' SOL + PnL order tertutup sesi ini ('+fmt(PB.closedTrades,0)+' trade, sesudah biaya model), hanya order lolos filter + risk — bukan PnL semua sinyal dan bukan saldo wallet. Terbuka '+fmt(PB.openExposureSol,2)+' SOL, unrealized '+signed(PB.unrealizedPnlSol,' SOL')+', ekuitas perkiraan '+fmt(PB.equitySol,4)+' SOL. Reset tiap restart.';
+ document.getElementById('balance-note').textContent=isLive
+  ?'Saldo wallet = saldo SOL on-chain wallet bot (getBalance RPC, sinkron berkala ±10 dtk + sesudah order). Terbuka '+fmt(BAL.openExposureSol,2)+' SOL, unrealized model '+signed(BAL.unrealizedPnlSol,' SOL')+', PnL order tertutup sesi ini '+signed(BAL.realizedPnlSol,' SOL')+' ('+fmt(BAL.closedTrades,0)+' trade). Saldo wallet tidak reset tiap restart.'
+  :'Saldo paper = modal acuan '+fmt(PB.startSol,2)+' SOL + PnL order tertutup sesi ini ('+fmt(PB.closedTrades,0)+' trade, sesudah biaya model), hanya order lolos filter + risk — bukan PnL semua sinyal dan bukan saldo wallet. Terbuka '+fmt(PB.openExposureSol,2)+' SOL, unrealized '+signed(PB.unrealizedPnlSol,' SOL')+', ekuitas perkiraan '+fmt(PB.equitySol,4)+' SOL. Reset tiap restart.';
  const L=s.live||{},R=L.readiness||{},RK=L.risk||{},ST=L.stats||{};
  document.getElementById('live').innerHTML=[
   ['Mode',R.live?'LIVE':'PAPER','DRY_RUN '+(R.dryRun?'aktif':'mati')+' · route '+(R.route||'—')],

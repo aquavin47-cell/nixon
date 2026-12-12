@@ -153,7 +153,7 @@ function memoryInfo() {
 function stateJson() {
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
   return {
-    play: 'burst-streaming', paper: true, startedAt: stats.startedAt, updatedAt: Date.now(),
+    play: 'burst-streaming', paper: !live.executor.mode.live, mode: live.executor.mode.live ? 'live' : 'paper', startedAt: stats.startedAt, updatedAt: Date.now(),
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: stats.pumpswapDecoded, pumpswapUnknownPool: stats.pumpswapUnknownPool, poolCacheSize: poolCache.size, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
     fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt, memory: memoryInfo(),
     tiers: tiers.map(t => ({

@@ -245,6 +245,11 @@ export class Executor {
     this.rpcUrl = rpcUrl || env.SOLANA_RPC_URL
       || (env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}` : 'https://api.mainnet-beta.solana.com');
     this._wallet = undefined;
+    // Saldo wallet on-chain (hanya mode LIVE): cache hasil getBalance
+    // RPC, diperbarui berkala + sesudah order, supaya Mini App sinkron
+    // dengan wallet sungguhan. Paper tidak pernah fetch saldo ini.
+    this.walletBalance = { sol: null, lamports: null, at: null, error: null };
+    this._balanceInFlight = null;
   }
   wallet() {
     if (this._wallet === undefined) {
@@ -260,8 +265,45 @@ export class Executor {
       route: this.cfg.route, walletConfigured: !!w,
       walletPublicKey: w ? w.publicKey : null,
       walletError: this.walletError || null,
+      walletBalanceSol: this.walletBalance.sol,
+      walletBalanceAt: this.walletBalance.at,
+      walletBalanceError: this.walletBalance.error,
       rpc: this.rpcUrl.replace(/api-key=[^&]+/, 'api-key=***'),
     };
+  }
+  // Baca saldo SOL wallet dari RPC (getBalance, commitment confirmed).
+  // Hanya mode LIVE + wallet terkonfigurasi; paper mengembalikan cache
+  // kosong tanpa menyentuh network. Gagal: pertahankan angka terakhir
+  // + catat error, jangan tampilkan angka karangan.
+  async refreshWalletBalance() {
+    if (!this.mode.live || !this.wallet()) return this.walletBalance;
+    if (this._balanceInFlight) return this._balanceInFlight;
+    this._balanceInFlight = (async () => {
+      try {
+        const r = await this.fetchFn(this.rpcUrl, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getBalance',
+            params: [this.wallet().publicKey, { commitment: 'confirmed' }] }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const j = await r.json();
+        if (j.error) throw new Error(`rpc getBalance: ${j.error.message || JSON.stringify(j.error)}`);
+        const lamports = j?.result?.value;
+        if (typeof lamports !== 'number') throw new Error('rpc getBalance: hasil tidak valid');
+        this.walletBalance = { sol: +(lamports / 1e9).toFixed(9), lamports, at: Date.now(), error: null };
+      } catch (e) {
+        this.walletBalance = { ...this.walletBalance, error: String(e.message || e).slice(0, 200) };
+      } finally { this._balanceInFlight = null; }
+      return this.walletBalance;
+    })();
+    return this._balanceInFlight;
+  }
+  // Picu refresh bila cache basi (dipanggil state()/poll Mini App);
+  // tidak menunggu hasil, angka tampil dari cache terakhir + umur.
+  maybeRefreshWalletBalance(maxAgeMs = 10000) {
+    if (!this.mode.live || !this.wallet()) return;
+    if (!this.walletBalance.at || Date.now() - this.walletBalance.at > maxAgeMs)
+      this.refreshWalletBalance().catch(() => {});
   }
   async _sendSigned(txBytes) {
     const signed = signSerializedTx(txBytes, this.wallet());
@@ -480,6 +522,13 @@ export class LiveEngine {
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
+    // Saldo wallet sinkron saat LIVE: refresh langsung + tiap 10 dtk
+    // (unref supaya test/proses pendek tidak tertahan interval).
+    if (this.executor.mode.live && this.executor.wallet()) {
+      this.executor.refreshWalletBalance().catch(() => {});
+      this._balanceTimer = setInterval(() => this.executor.refreshWalletBalance().catch(() => {}), 10000);
+      this._balanceTimer.unref?.();
+    }
     this.filterCompare = new FilterComparison({
       exitSec: this.cfg.exitSec, sizeSol: this.cfg.sizeSol,
       roundTripCostPct: this.cfg.roundTripCostPct,
@@ -570,6 +619,13 @@ export class LiveEngine {
     this.prefetch(mint);
     return null;
   }
+  // Sesudah order live terkirim, saldo berubah sesudah konfirmasi:
+  // refresh tertunda 2 dtk (sekali, unref). Paper: no-op.
+  _scheduleBalanceRefresh() {
+    if (!this.executor.mode.live) return;
+    const t = setTimeout(() => this.executor.refreshWalletBalance().catch(() => {}), 2000);
+    t.unref?.();
+  }
   _err(stage, mint, e) {
     this.stats.errors++;
     this._rec('error', { stage, mint, error: String(e.message || e).slice(0, 300) });
@@ -607,6 +663,7 @@ export class LiveEngine {
       order = await this.executor.execute('buy', sig.mint, { amountSol: this.cfg.sizeSol });
     } catch (e) { if (compare) compare.orderError = true; this._err('buy', sig.mint, e); return null; }
     this.stats.orders++;
+    this._scheduleBalanceRefresh();
     if (compare) compare.ordered = true;
     this.risk.recordOpen(sig.mint, this.cfg.sizeSol);
     const pos = { mint: sig.mint, tier: tierName, openedAt: sig.at || Date.now(),
@@ -640,6 +697,7 @@ export class LiveEngine {
     } catch (e) { this._err('sell', pos.mint, e); }
     this.risk.recordClose(pos.mint, pnlSol, now);
     this.stats.exits++;
+    this._scheduleBalanceRefresh();
     this.realizedPnlSol += pnlSol;
     this.closedTrades.unshift({ mint: pos.mint, tier: pos.tier,
       openedAt: pos.openedAt, closedAt: now, sizeSol: pos.sizeSol,
@@ -702,6 +760,9 @@ export class LiveEngine {
     const openExposureSol = openPositions.reduce((a, p) => a + p.sizeSol, 0);
     const unrealizedPnlSol = openPositions.reduce((a, p) => a + p.unrealizedPnlSol, 0);
     const startSol = this.cfg.paperStartBalanceSol ?? 0.5;
+    this.executor.maybeRefreshWalletBalance();
+    const isLive = this.executor.mode.live;
+    const wb = this.executor.walletBalance;
     return {
       readiness: this.executor.readiness(),
       tier: this.cfg.tier, sizeSol: this.cfg.sizeSol, exitSec: this.cfg.exitSec,
@@ -721,6 +782,26 @@ export class LiveEngine {
         unrealizedPnlSol: +unrealizedPnlSol.toFixed(6),
         equitySol: +(startSol + this.realizedPnlSol + unrealizedPnlSol).toFixed(6),
         closedTrades: this.stats.exits },
+      // Saldo utama Mini App: LIVE = saldo wallet on-chain (getBalance
+      // RPC, sinkron berkala); paper = saldo paper order di atas.
+      balance: isLive
+        ? { mode: 'live', source: 'onchain', sol: wb.sol, lamports: wb.lamports,
+            walletPublicKey: this.executor.wallet()?.publicKey || null,
+            updatedAt: wb.at,
+            ageSec: wb.at ? +Math.max(0, (now - wb.at) / 1000).toFixed(1) : null,
+            error: wb.error,
+            openExposureSol: +openExposureSol.toFixed(6),
+            unrealizedPnlSol: +unrealizedPnlSol.toFixed(6),
+            realizedPnlSol: +this.realizedPnlSol.toFixed(6),
+            closedTrades: this.stats.exits }
+        : { mode: 'paper', source: 'paper',
+            sol: +(startSol + this.realizedPnlSol).toFixed(6),
+            startSol, updatedAt: now, ageSec: 0, error: null,
+            openExposureSol: +openExposureSol.toFixed(6),
+            unrealizedPnlSol: +unrealizedPnlSol.toFixed(6),
+            realizedPnlSol: +this.realizedPnlSol.toFixed(6),
+            equitySol: +(startSol + this.realizedPnlSol + unrealizedPnlSol).toFixed(6),
+            closedTrades: this.stats.exits },
       recent: this.recent,
     };
   }

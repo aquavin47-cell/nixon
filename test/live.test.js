@@ -225,3 +225,31 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(eng.positions.get(mint).openedAt === t0, 'exit dihitung dari waktu sinyal');
 }
 console.log(`live.test PASS ${n} check`);
+
+// Saldo wallet on-chain: hanya LIVE yang fetch getBalance; paper tidak
+{
+  let rpcCalls = 0; const methods = [];
+  const fetchFn = async (url, opts) => { rpcCalls++; const body = JSON.parse(opts.body); methods.push(body.method);
+    return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: 1234567890 } }) }; };
+  const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+    SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
+  const eng = new LiveEngine({ cfg: { tier: 'awal5' }, env: liveEnv, log: () => {}, fetchFn, enrichmentEnabled: false });
+  await new Promise(r => setTimeout(r, 10)); // refresh awal konstruktor
+  const st = eng.state();
+  ok(st.balance.mode === 'live' && st.balance.source === 'onchain' && Math.abs(st.balance.sol - 1.23456789) < 1e-9, 'LIVE: saldo wallet on-chain dari getBalance');
+  ok(st.balance.walletPublicKey === eng.executor.wallet().publicKey && st.balance.updatedAt > 0 && st.balance.error === null, 'LIVE: pubkey + waktu update saldo');
+  ok(methods.every(m => m === 'getBalance') && rpcCalls >= 1, 'LIVE: hanya getBalance yang dipanggil untuk saldo');
+  clearInterval(eng._balanceTimer);
+  // RPC gagal: angka terakhir dipertahankan + error tercatat
+  eng.executor.fetchFn = async () => { throw new Error('rpc mati'); };
+  eng.executor.walletBalance.at = 0;
+  await eng.executor.refreshWalletBalance();
+  ok(Math.abs(eng.executor.walletBalance.sol - 1.23456789) < 1e-9 && /rpc mati/.test(eng.executor.walletBalance.error), 'getBalance gagal: saldo terakhir + error, bukan karangan');
+  // Paper: saldo paper, tanpa fetch saldo wallet
+  let paperCalls = 0;
+  const peng = new LiveEngine({ cfg: { tier: 'awal5' }, env: {}, log: () => {},
+    fetchFn: async () => { paperCalls++; throw new Error('tidak boleh'); }, enrichmentEnabled: false });
+  const pst = peng.state();
+  ok(pst.balance.mode === 'paper' && pst.balance.source === 'paper' && pst.balance.sol === 0.5 && paperCalls === 0, 'paper: saldo paper 0,5 tanpa fetch wallet');
+}
+console.log(`live.test balance PASS ${n} check`);
