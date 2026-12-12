@@ -10,7 +10,7 @@ export function renderMiniApp(state) {
 .wrap{max-width:980px;margin:auto;padding:20px 16px 44px}
 @media(min-width:1024px){.wrap{max-width:1440px;padding:32px 40px 56px}.hero{padding:42px 46px}.sub{max-width:860px;font-size:17px}.grid{grid-template-columns:repeat(4,1fr)}.tiers{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}h2{font-size:24px;margin:36px 0 14px}th,td{padding:13px 14px;font-size:15px}.sig{font-size:15px}}
 @media(min-width:1600px){.wrap{max-width:1680px}.tiers{grid-template-columns:repeat(5,1fr)}}
-.hero{position:relative;overflow:hidden;padding:30px 24px;border-radius:28px;color:#fff;background:linear-gradient(120deg,#27356e 0%,#6c5ce7 48%,#0e9f8a 100%);box-shadow:0 24px 50px rgba(60,70,160,.28)}
+.hero{position:relative;overflow:hidden;padding:22px 24px;border-radius:28px;color:#fff;background:linear-gradient(120deg,#27356e 0%,#6c5ce7 48%,#0e9f8a 100%);box-shadow:0 24px 50px rgba(60,70,160,.28)}
 .hero:after{content:"";position:absolute;right:-70px;top:-90px;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle,rgba(255,209,102,.85),rgba(255,209,102,0) 68%)}
 .hero>*{position:relative;z-index:1}
 .eyebrow{letter-spacing:.22em;font-size:11px;font-weight:700;color:#ffe1a3;text-transform:uppercase}
@@ -36,22 +36,25 @@ tbody tr:nth-child(even){background:#f4f7fd}tbody tr:hover{background:#eaf6f2}
 .note{margin-top:24px;padding:16px;border:1px solid #f2cf8b;background:linear-gradient(120deg,#fff6df,#ffedd2);border-radius:18px;color:#6b4a00;line-height:1.6;font-size:14px}
 .live{color:#8ff0d2;font-weight:700}.live:before{content:"● ";animation:pulse 1.6s infinite}@keyframes pulse{50%{opacity:.25}}
 svg{width:100%;height:64px;display:block;margin-top:10px}
+details{margin-top:14px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:6px 16px 16px}
+summary{cursor:pointer;font-weight:800;padding:12px 0;color:#27356e}
+details h2{margin-top:10px}
 @media(max-width:560px){.wrap{padding:12px 10px 32px}.hero{padding:24px 18px;border-radius:22px}th,td{padding:9px 7px;font-size:13px}.v{font-size:23px}}
 </style></head><body><main class="wrap">
 <section class="hero"><div class="eyebrow">Solana · Pump.fun / PumpSwap · Streaming</div>
 <h1>NIXON <span>BURST</span></h1>
-<p class="sub">Deteksi ledakan beli sub-menit secara real-time, hanya tier awal5 entry awal 5 detik (live-readiness), dengan konfirmasi aktivitas berlanjut anti-stale dari stream yang sama. Setiap sinyal dinilai dengan exit paper 20 detik (shadow pembanding), 33 dan 60 detik sesudah biaya pulang-pergi.</p>
+<p class="sub">Tier awal5 · exit 33 detik · paper sesi ini</p>
 <span class="badge">PAPER TRADING — bukan live, bukan janji profit</span>
 <p class="s"><span class="live">Live feed</span> · diperbarui tiap 15 detik · <span id="updated"></span></p></section>
 <section class="grid" id="kpis"></section>
 <h2>Tier awal5</h2><section class="tiers" id="tiers"></section>
-<h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s*</th><th>Exp 20s*</th><th>PnL 20s*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
+<details><summary>Detail performa</summary><h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s*</th><th>Exp 20s*</th><th>PnL 20s*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
 <p class="s">*Exit 20s shadow pembanding saja, exit order tetap 33s. Ekstrapolasi trade/hari dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
-<h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
+</details><details><summary>Kesiapan live &amp; filter</summary><h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
 <h2>Perbandingan filter (shadow paper)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="filtercmp"></tbody></table></div>
 <p class="s" id="filtercmp-note"></p>
-<h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
-<div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
+</details><details><summary>Sinyal terbaru</summary><h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
+</details><div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
 </main>
 <script>
 let state=${init};
@@ -71,11 +74,12 @@ function render(){
  const s=state,total=s.tiers.reduce((a,t)=>a+t.signals,0);
  document.getElementById('updated').textContent='terakhir '+new Date(s.updatedAt).toLocaleTimeString('id-ID');
  const up=Math.max(0,(s.updatedAt-s.startedAt)/1000);
+ const t0=s.tiers[0]||{},a0=(t0.paper||{}).exit33s||{},rk=(s.live||{}).risk||{};
  document.getElementById('kpis').innerHTML=[
-  ['Endpoint',s.endpoint||'—','logsSubscribe real-time'],
-  ['Trade terparse',fmt(s.trades,0),fmt(s.notifications,0)+' notifikasi'],
-  ['Total sinyal',fmt(total,0),'awal5 saja, sesi ini'],
-  ['Waktu jalan',up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam','fetch gagal '+fmt(s.fetchErrors,0)+' · antrean dibuang '+fmt(s.droppedQueue,0)]
+  ['PnL paper 33s','<span class="'+cls(a0.totalPnlSol)+'">'+signed(a0.totalPnlSol,' SOL')+'</span>','n='+fmt(a0.n,0)+' · WR '+pct(a0.wr)],
+  ['Expectancy 33s','<span class="'+cls(a0.expectancyNetPct)+'">'+signed(a0.expectancyNetPct)+'</span>','sesudah biaya model'],
+  ['Sinyal',fmt(total,0),(up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam')+' · '+fmt(t0.open,0)+' terbuka'],
+  ['Risk hari ini','<span class="'+cls(rk.dailyPnlSol)+'">'+signed(rk.dailyPnlSol,' SOL')+'</span>',fmt(rk.tradesToday,0)+' trade order']
  ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
  document.getElementById('tiers').innerHTML=s.tiers.map(t=>{
   const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};

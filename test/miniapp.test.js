@@ -40,5 +40,7 @@ assert.match(html, /WR 20s/);
 assert.match(html, /filtercmp/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
+assert.match(html, /<details>/);
+assert.match(html, /PnL paper 33s/);
 assert.ok(html.length > 5000);
 console.log('miniapp PASS');
