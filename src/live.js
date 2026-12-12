@@ -9,6 +9,12 @@ import fs from 'node:fs';
 import { base58 } from './burst-event.js';
 import { dryRunPreview } from './pumpswap.js';
 
+// MC SOL dari harga stream: supply pump.fun 1 miliar token, sama
+// dengan hitungan mcSol di detector burst (priceSol * 1e9).
+export function mcSolFromPrice(priceSol) {
+  return priceSol ? +(priceSol * 1e9).toFixed(2) : null;
+}
+
 const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 export function base58Decode(str) {
   let n = 0n;
@@ -564,7 +570,8 @@ export class LiveEngine {
     if (compare) compare.ordered = true;
     this.risk.recordOpen(sig.mint, this.cfg.sizeSol);
     const pos = { mint: sig.mint, tier: tierName, openedAt: Date.now(),
-      entryPriceSol: base.entryPriceSol, sizeSol: this.cfg.sizeSol, order };
+      entryPriceSol: base.entryPriceSol, entryMcSol: mcSolFromPrice(base.entryPriceSol),
+      sizeSol: this.cfg.sizeSol, order };
     this.positions.set(sig.mint, pos);
     // Pola dry-run pumpclaw: preview quote/fee/slippage dicatat sebelum
     // order dianggap jalan; hanya log, tidak mengubah keputusan.
@@ -575,7 +582,8 @@ export class LiveEngine {
       virtualQuoteReserves: sig.virtualQuoteReserves ?? null,
       feeBps: sig.feeBps ?? null,
       slippagePct: this.cfg.execution?.slippagePct ?? 15 });
-    return this._rec('order_open', { ...base, sizeSol: this.cfg.sizeSol, order, dryRunPreview: preview });
+    return this._rec('order_open', { ...base, entryMcSol: pos.entryMcSol,
+      sizeSol: this.cfg.sizeSol, order, dryRunPreview: preview });
   }
   async _close(pos, priceSol, reason, now = Date.now()) {
     if (!this.positions.has(pos.mint)) return;
@@ -596,11 +604,15 @@ export class LiveEngine {
     this.closedTrades.unshift({ mint: pos.mint, tier: pos.tier,
       openedAt: pos.openedAt, closedAt: now, sizeSol: pos.sizeSol,
       entryPriceSol: pos.entryPriceSol, exitPriceSol: priceSol,
+      entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
+      exitMcSol: mcSolFromPrice(priceSol),
       holdSec: +((now - pos.openedAt) / 1000).toFixed(1), reason,
       grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
       pnlSol: +pnlSol.toFixed(6) });
     this.closedTrades.length = Math.min(this.closedTrades.length, 20);
     this._rec('order_exit', { mint: pos.mint, tier: pos.tier, reason,
+      entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
+      exitMcSol: mcSolFromPrice(priceSol),
       holdSec: +((now - pos.openedAt) / 1000).toFixed(1),
       grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
       pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
@@ -640,6 +652,8 @@ export class LiveEngine {
       const netPct = grossPct - this.cfg.roundTripCostPct;
       return { mint: p.mint, tier: p.tier, openedAt: p.openedAt,
         sizeSol: p.sizeSol, entryPriceSol: p.entryPriceSol, lastPriceSol,
+        entryMcSol: p.entryMcSol ?? mcSolFromPrice(p.entryPriceSol),
+        currentMcSol: mcSolFromPrice(lastPriceSol),
         ageSec: +Math.max(0, (now - p.openedAt) / 1000).toFixed(1),
         exitInSec: +Math.max(0, this.cfg.exitSec - (now - p.openedAt) / 1000).toFixed(1),
         unrealizedNetPct: +netPct.toFixed(3),
