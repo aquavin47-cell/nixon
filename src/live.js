@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { base58 } from './burst-event.js';
 import { dryRunPreview } from './pumpswap.js';
+import { rpcUrlsFromEnv, redactRpcUrl } from './rpc-endpoints.js';
 
 // MC SOL dari harga stream: supply pump.fun 1 miliar token, sama
 // dengan hitungan mcSol di detector burst (priceSol * 1e9).
@@ -362,11 +363,9 @@ export class Executor {
     this.cfg.priorityFeeSol = Math.min(0.01, Math.max(0, Number(this.cfg.priorityFeeSol) || 0));
     if (!['pumpportal', 'jupiter'].includes(this.cfg.route)) this.cfg.route = 'pumpportal';
     this.mode = liveMode(env);
-    // SOLANA_RPC_URLS (jamak, nama lama .env user): ambil yang pertama.
-    const rpcList = String(env.SOLANA_RPC_URLS || '').split(/[,\s]+/).filter(Boolean);
-    this.rpcUrls = [...new Set([rpcUrl, env.SOLANA_RPC_URL, ...rpcList,
-      env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}` : null,
-      'https://api.mainnet-beta.solana.com'].filter(Boolean))];
+    // Satu sumber endpoint dengan stream (rpc-endpoints.js):
+    // SOLANA_RPC_URL > SOLANA_RPC_URLS > HELIUS_API_KEY > publik.
+    this.rpcUrls = rpcUrlsFromEnv(env, rpcUrl);
     this.rpcIdx = 0;
     this.rpcUrl = this.rpcUrls[0];
     this._wallet = undefined;
@@ -387,7 +386,7 @@ export class Executor {
     const w = this.wallet();
     return {
       dryRun: this.mode.dryRun, liveConfirmed: this.mode.confirmed, live: this.mode.live,
-      route: this.cfg.route, walletConfigured: !!w,
+      route: this.cfg.route, rpc: redactRpcUrl(this.rpcUrl), walletConfigured: !!w,
       walletPublicKey: w ? w.publicKey : null,
       walletError: this.walletError || null,
       walletBalanceSol: this.walletBalance.sol,

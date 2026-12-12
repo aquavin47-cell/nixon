@@ -47,6 +47,14 @@ saldo = saldo SOL wallet on-chain (getBalance RPC, sinkron ±10 dtk
 sinyal, tabel trigger/bundle/filter exit 20) tetap di lipatan.
 Stream logsSubscribe pump.fun decode log (tanpa fetch per trade);
 PumpSwap decode log opsional default mati (`BURST_PUMPSWAP_LOG=1`).
+RPC satu sumber untuk stream + eksekusi + claim rent
+(`src/rpc-endpoints.js`): `SOLANA_RPC_URL` (URL Helius lengkap dari
+dashboard, https atau wss) > `SOLANA_RPC_URLS` > `HELIUS_API_KEY` >
+publik/PublicNode failover. Log startup/connect menampilkan endpoint
+terredaksi (`helius (https://mainnet.helius-rpc.com/?api-key=***)`);
+key tidak pernah dilog. Fix 2026-12-13: stream sebelumnya hanya
+membaca `HELIUS_API_KEY` sehingga `SOLANA_RPC_URL` di .env tidak
+dipakai stream dan log tetap "endpoint publik".
 
 ## Live (dormant, hanya user yang flip)
 Paper adalah default mutlak. Live hanya bila user sendiri mengeset

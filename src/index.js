@@ -22,16 +22,15 @@ import { parsePumpSwapEvents, parseCreatePoolEvent, parsePoolAccount, PoolMintCa
 import { renderMiniApp } from './miniapp.js';
 import { loadSnapshot, saveSnapshot, summarizePrevious, startMiniAppServer } from './miniapp-state.js';
 import { LiveEngine } from './live.js';
+import { parseDotEnv, streamEndpointsFromEnv, redactRpcUrl } from './rpc-endpoints.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
 // .env MENANG atas environment proses: edit .env + restart harus
 // mengubah mode (env lama pm2 tidak boleh diam-diam menimpa).
 // Tanda kutip di nilai dibuang.
-for (const line of (fs.existsSync(path.join(ROOT, '.env')) ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : '').split('\n')) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
-}
+Object.assign(process.env, parseDotEnv(
+  fs.existsSync(path.join(ROOT, '.env')) ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : ''));
 const DEMO = process.argv.includes('--demo');
 const SMOKE = process.argv.includes('--smoke');
 const dataDir = path.join(ROOT, 'data');
@@ -241,12 +240,12 @@ function stateJson() {
     recentSignals,
   };
 }
-const key = process.env.HELIUS_API_KEY || '';
-const endpoints = [
-  ...(key ? [{ name: 'helius', ws: `wss://mainnet.helius-rpc.com/?api-key=${key}`, http: `https://mainnet.helius-rpc.com/?api-key=${key}` }] : []),
-  { name: 'solana-public', ws: 'wss://api.mainnet-beta.solana.com', http: 'https://api.mainnet-beta.solana.com' },
-  { name: 'publicnode', ws: 'wss://solana-rpc.publicnode.com', http: 'https://solana-rpc.publicnode.com' },
-];
+// Endpoint stream dari env yang SAMA dengan eksekusi:
+// SOLANA_RPC_URL (URL Helius dashboard) > SOLANA_RPC_URLS >
+// HELIUS_API_KEY > publik. Dulu stream hanya membaca HELIUS_API_KEY
+// sehingga SOLANA_RPC_URL user tidak pernah dipakai stream
+// (log "endpoint publik" walau .env sudah diisi, 2026-12-13).
+const endpoints = streamEndpointsFromEnv(process.env);
 let endpointIdx = 0, ws = null, reconnectMs = 1000, stopping = false;
 const queue = []; let inFlight = 0;
 const { maxInFlight: MAX_IN_FLIGHT, maxQueue: MAX_QUEUE, staleMs: FETCH_STALE_MS } = queueLimits(cfg);
@@ -315,7 +314,7 @@ function resolvePool(httpUrl, pool) {
 function connect() {
   const ep = endpoints[endpointIdx % endpoints.length];
   stats.endpoint = ep.name;
-  console.log(`[nixon-burst] connect ${ep.name} logsSubscribe ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap(decode log)' : PUMPSWAP_FETCH ? 'pump.fun+PumpSwap(fetch)' : 'pump.fun saja (decode log)'}`);
+  console.log(`[nixon-burst] connect ${ep.label} logsSubscribe ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap(decode log)' : PUMPSWAP_FETCH ? 'pump.fun+PumpSwap(fetch)' : 'pump.fun saja (decode log)'}`);
   const thisWs = new WebSocket(ep.ws);
   ws = thisWs;
   let id = 1, connNotifications = 0, lastNotificationAt = Date.now();
@@ -330,7 +329,7 @@ function connect() {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
       const value = msg?.params?.result?.value;
       if (!value || value.err) return;
-      stats.notifications++; connNotifications++; lastNotificationAt = Date.now();
+      stats.notifications++; connNotifications++; ep.everNotified = true; lastNotificationAt = Date.now();
       // CreateEvent dulu supaya buy awal di tx yang sama masuk jendela
       // bundle detik pertama; duplikat notifikasi didedupe tracker.
       const createdEv = parseCreateEvent(value.logs || [], value.signature);
@@ -393,11 +392,12 @@ function connect() {
   thisWs.onclose = () => {
     if (stopping || ws !== thisWs) return;
     console.log(`[nixon-burst] ws putus (${ep.name}), reconnect ${reconnectMs}ms`);
-    // Endpoint yang sempat sehat: reconnect endpoint SAMA. Rotasi
-    // hanya bila koneksi tidak pernah mengirim notifikasi (mis.
-    // publicnode menerima subscribe tapi diam) — dulu tiap putus
-    // bergeser ke endpoint diam dan stream mati 20 dtk tiap kali.
-    if (connNotifications === 0) endpointIdx++;
+    // Endpoint yang PERNAH sehat: reconnect endpoint SAMA (Helius
+    // yang sempat jalan tidak ditinggal permanen hanya karena satu
+    // reconnect gagal nol notifikasi). Rotasi hanya bila endpoint
+    // belum pernah mengirim notifikasi sama sekali (mis. key salah,
+    // publicnode menerima subscribe tapi diam).
+    if (!ep.everNotified && connNotifications === 0) endpointIdx++;
     setTimeout(connect, reconnectMs);
     reconnectMs = Math.min(reconnectMs * 2, 30000);
   };
@@ -426,7 +426,7 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 utama/order, 33/60 pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (live fail-closed tetap), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 utama/order, 33/60 pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (live fail-closed tetap), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint stream ${endpoints[0].label}, rpc eksekusi ${redactRpcUrl(live.executor.rpcUrl)}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

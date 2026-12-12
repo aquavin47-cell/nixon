@@ -13,13 +13,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { walletFromEnv } from '../src/live.js';
 import { listEmptyTokenAccounts, reclaimRent } from '../src/rent.js';
+import { parseDotEnv, rpcUrlsFromEnv, redactRpcUrl } from '../src/rpc-endpoints.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-for (const line of (fs.existsSync(path.join(ROOT, '.env'))
-  ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : '').split('\n')) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, ''); // .env menang, sama seperti index.js
-}
+Object.assign(process.env, parseDotEnv(
+  fs.existsSync(path.join(ROOT, '.env')) ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : '')); // .env menang, sama seperti index.js
 
 const args = process.argv.slice(2);
 const yes = args.includes('--yes');
@@ -31,11 +29,8 @@ if (!wallet) {
   console.error('SOLANA_PRIVATE_KEY tidak ada/tidak valid di .env — berhenti, tidak ada yang dikirim.');
   process.exit(1);
 }
-const rpcUrl = process.env.SOLANA_RPC_URL
-  || String(process.env.SOLANA_RPC_URLS || '').split(/[,\s]+/).filter(Boolean)[0]
-  || (process.env.HELIUS_API_KEY
-    ? `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`
-    : 'https://api.mainnet-beta.solana.com');
+const rpcUrl = rpcUrlsFromEnv(process.env)[0];
+console.log(`rpc ${redactRpcUrl(rpcUrl)}`);
 
 let accounts = await listEmptyTokenAccounts(rpcUrl, wallet.publicKey);
 if (onlyMint) accounts = accounts.filter(a => a.mint === onlyMint);
