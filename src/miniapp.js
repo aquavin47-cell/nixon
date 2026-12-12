@@ -45,7 +45,9 @@ details h2{margin-top:10px}
 <h1>NIXON <span>BURST</span></h1>
 <p class="sub">Tier awal5 · exit 33 detik · paper sesi ini</p>
 <span class="badge">PAPER TRADING — bukan live, bukan janji profit</span>
-<p class="s"><span class="live">Live feed</span> · diperbarui tiap 15 detik · <span id="updated"></span></p></section>
+<p class="s"><span class="live">Live feed</span> · diperbarui tiap 15 detik · <span id="updated"></span></p>
+<p class="s" id="feed"></p></section>
+<div class="note" id="waiting" style="display:none"></div>
 <section class="grid" id="kpis"></section>
 <h2>Tier awal5</h2><section class="tiers" id="tiers"></section>
 <details><summary>Detail performa</summary><h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s*</th><th>Exp 20s*</th><th>PnL 20s*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
@@ -56,7 +58,9 @@ details h2{margin-top:10px}
 <h2>Perbandingan filter (shadow paper)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="filtercmp"></tbody></table></div>
 <p class="s" id="filtercmp-note"></p>
 </details><details><summary>Sinyal terbaru</summary><h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
-</details><div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
+</details><details id="prevwrap" style="display:none"><summary>Sesi sebelumnya (sebelum restart)</summary><div id="prev"></div>
+<p class="s">Angka sesi sebelumnya hanya untuk konteks sesudah restart; tidak dicampur ke statistik sesi berjalan di atas.</p></details>
+<div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
 </main>
 <script>
 let state=${init};
@@ -75,6 +79,17 @@ function curve(points){
 function render(){
  const s=state,total=s.tiers.reduce((a,t)=>a+t.signals,0);
  document.getElementById('updated').textContent='terakhir '+new Date(s.updatedAt).toLocaleTimeString('id-ID');
+ const lastAge=s.lastTradeAt?Math.max(0,Math.round((s.updatedAt-s.lastTradeAt)/1000)):null;
+ document.getElementById('feed').textContent='Feed '+(s.endpoint||'—')+': '+fmt(s.notifications,0)+' notifikasi · '+fmt(s.trades,0)+' trade terparse'+(lastAge==null?' · belum ada trade masuk':' · trade terakhir '+lastAge+' dtk lalu');
+ const wait=document.getElementById('waiting');
+ if(total===0){wait.style.display='';wait.textContent=(s.notifications>0?'Screening berjalan ('+fmt(s.notifications,0)+' notifikasi masuk), menunggu sinyal pertama sesi ini. Token harus teramati ≥60 detik sesudah restart sebelum bisa jadi sinyal, jadi menit pertama memang kosong — ini bukan error dan tidak perlu restart lagi.':'Menunggu notifikasi pertama dari stream. Bila tetap nol lebih dari 1 menit, stream mungkin putus — cek log VPS.');}
+ else wait.style.display='none';
+ const PV=s.previousSession,pw=document.getElementById('prevwrap');
+ if(PV&&PV.tiers&&PV.tiers.length){pw.style.display='';
+  document.getElementById('prev').innerHTML='<p class="s">Sesi mulai '+new Date(PV.startedAt).toLocaleString('id-ID')+' · snapshot terakhir '+(PV.savedAt?new Date(PV.savedAt).toLocaleString('id-ID'):'—')+' · '+fmt(PV.notifications,0)+' notifikasi · '+fmt(PV.trades,0)+' trade</p>'
+  +PV.tiers.map(t=>{const a=(t.paper||{}).exit33s||{},b=(t.paper||{}).exit60s||{},c=(t.paper||{}).exit20s||{};
+   return '<div class="sig"><div><strong>'+t.name+'</strong><div class="s">'+fmt(t.signals,0)+' sinyal · exit 20s n='+fmt(c.n,0)+' exp '+signed(c.expectancyNetPct)+' · exit 33s n='+fmt(a.n,0)+' WR '+pct(a.wr)+' exp '+signed(a.expectancyNetPct)+' PnL '+signed(a.totalPnlSol,' SOL')+' · exit 60s n='+fmt(b.n,0)+' exp '+signed(b.expectancyNetPct)+'</div></div></div>';}).join('');
+ } else pw.style.display='none';
  const up=Math.max(0,(s.updatedAt-s.startedAt)/1000);
  const t0=s.tiers[0]||{},a0=(t0.paper||{}).exit33s||{},rk=(s.live||{}).risk||{};
  document.getElementById('kpis').innerHTML=[
@@ -121,6 +136,17 @@ function render(){
  }).join(''):'<p class="s">Belum ada sinyal sesi ini.</p>';
 }
 render();
-setInterval(async()=>{try{const r=await fetch('/api/state',{cache:'no-store'});if(r.ok){state=await r.json();render();}}catch(e){}},15000);
+async function poll(){
+ try{
+  const r=await fetch('/api/state?t='+Date.now(),{cache:'no-store'});
+  if(!r.ok)throw new Error('http '+r.status);
+  state=await r.json();render();
+  setTimeout(poll,15000);
+ }catch(e){
+  document.getElementById('updated').textContent='gagal memuat data, mencoba lagi…';
+  setTimeout(poll,3000);
+ }
+}
+poll();
 </script></body></html>`;
 }

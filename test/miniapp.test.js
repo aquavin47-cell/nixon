@@ -24,6 +24,9 @@ const state = {
       { key: 'lolos_filter', label: 'Lolos filter', n: 1, wr: 1, expectancyNetPct: 7, seNetPct: null, totalPnlSol: 0.007, stale: 0 },
       { key: 'alasan:dev', label: 'Ditolak: dev', n: 1, wr: 1, expectancyNetPct: 17, seNetPct: null, totalPnlSol: 0.017, stale: 0 },
     ] } },
+  lastTradeAt: Date.now() - 2000,
+  previousSession: { startedAt: Date.now() - 7200000, savedAt: Date.now() - 3600000, notifications: 9999, trades: 555,
+    tiers: [{ name: 'awal5', signals: 42, open: 0, paper: { exit20s: { n: 40, wr: 0.4, expectancyNetPct: 0.5, totalPnlSol: 0.02 }, exit33s: { n: 40, wr: 0.45, expectancyNetPct: 1.1, totalPnlSol: 0.044 }, exit60s: { n: 40, wr: 0.5, expectancyNetPct: 0.2, totalPnlSol: 0.008 } } }] },
   recentSignals: [{ tier: 'awal5', mint: 'Mint1111111111111111111111111111111111111', at: Date.now(), features: { w15: { trades: 10, netBuySol: 13.8, buyShare: 1, uniqueBuyers: 9 } } }],
 };
 const html = renderMiniApp(state);
@@ -33,6 +36,12 @@ assert.match(html, /bukan janji profit/);
 assert.match(html, /Tier awal5/);
 assert.match(html, /Sinyal live terbaru/);
 assert.match(html, /15000/);
+assert.match(html, /Sesi sebelumnya \(sebelum restart\)/);
+assert.match(html, /tidak dicampur ke statistik sesi berjalan/);
+assert.match(html, /trade terparse/);
+assert.match(html, /menunggu sinyal pertama sesi ini/);
+assert.match(html, /gagal memuat data, mencoba lagi/);
+assert.match(html, /\/api\/state\?t=/);
 assert.match(html, /Pengungkapan risiko/);
 assert.match(html, /Kesiapan live \(dormant\)/);
 assert.match(html, /Perbandingan filter \(shadow paper\)/);

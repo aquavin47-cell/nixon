@@ -117,7 +117,16 @@ WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33
 detik, perbandingan filter shadow, refresh 15 detik via
 `/api/state`. Badge kuning PAPER TRADING — bukan live, bukan janji
 profit dan pengungkapan risiko tampil permanen; hasil paper bukan
-janji profit.
+janji profit. Snapshot state ditulis berkala ke
+`data/miniapp-state.json` dan dibaca saat startup: sesudah restart
+pertama Mini App langsung menampilkan status feed (notifikasi/trade
+terparse/trade terakhir) + ringkasan sesi sebelumnya berlabel jelas
+(tidak dicampur statistik sesi berjalan), bukan kosong menunggu
+restart kedua; menit pertama sinyal memang kosong karena gerbang
+umur teramati >=60 detik. Server Mini App mencoba lagi bila port
+8788 masih dipegang proses lama (EADDRINUSE saat pm2 restart),
+klien memuat data segera lalu tiap 15 detik dan mencoba lagi tiap
+3 detik bila gagal.
 
 ## Kesiapan live (sekali jalan, dormant)
 Semua kebutuhan live sudah terpasang supaya tidak test ulang, tapi

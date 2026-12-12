@@ -13,13 +13,13 @@
 // di jalur ini — key Helius menaikkan tangkapannya.
 import fs from 'node:fs';
 import path from 'node:path';
-import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
 import { parsePumpEvent } from './burst-event.js';
 import { parsePumpSwapEvent, parseCreatePoolEvent, parsePoolAccount, PoolMintCache, WSOL_MINT } from './pumpswap.js';
 import { renderMiniApp } from './miniapp.js';
+import { loadSnapshot, saveSnapshot, summarizePrevious, startMiniAppServer } from './miniapp-state.js';
 import { LiveEngine } from './live.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -61,6 +61,11 @@ const PUMPSWAP_LOG = /^(1|true|yes|on)$/i.test(String(process.env.BURST_PUMPSWAP
 const poolCache = new PoolMintCache(cfg.burst_memory?.maxTrackedMints ?? 4000);
 const stats = { pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: 0, pumpswapUnknownPool: 0, pumpswapNonSolQuote: 0, poolCacheSize: 0, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
 const recentSignals = [];
+// Snapshot Mini App sesi sebelumnya (ditulis berkala, dibaca saat
+// startup): restart pertama langsung menampilkan data sesi lalu
+// berlabel jelas, tidak dicampur statistik sesi berjalan.
+const snapshotFile = path.join(dataDir, 'miniapp-state.json');
+const previousSession = summarizePrevious(loadSnapshot(snapshotFile), stats.startedAt);
 // Mesin kesiapan live DORMANT: paper default, order simulasi tier
 // terpilih (config burst_live) sesudah filter holder/dev/bundler/fee
 // + risk guard. Live hanya user flip DRY_RUN=false + LIVE_CONFIRM.
@@ -144,31 +149,10 @@ function stateJson() {
       curve20: curve(t.book, 20), curve33: curve(t.book, 33), curve60: curve(t.book, 60),
     })),
     live: live.state(),
+    previousSession,
     recentSignals,
   };
 }
-function startMiniApp(port) {
-  const server = http.createServer((req, res) => {
-    res.setHeader('cache-control', 'no-store');
-    try {
-      if (req.url === '/api/state') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(stateJson()));
-        return;
-      }
-      const body = renderMiniApp(stateJson());
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(body);
-    } catch (e) {
-      if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' });
-      if (!res.writableEnded) res.end('miniapp error');
-      console.log(`[nixon-burst] miniapp error: ${e.message}`);
-    }
-  });
-  server.listen(port, () => console.log(`[nixon-burst] miniapp listening:${port}`));
-  return server;
-}
-
 const key = process.env.HELIUS_API_KEY || '';
 const endpoints = [
   ...(key ? [{ name: 'helius', ws: `wss://mainnet.helius-rpc.com/?api-key=${key}`, http: `https://mainnet.helius-rpc.com/?api-key=${key}` }] : []),
@@ -328,7 +312,10 @@ console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-r
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);
 }
-startMiniApp(cfg.miniapp_port ?? 8788);
+startMiniAppServer({ port: cfg.miniapp_port ?? 8788, stateJson, render: renderMiniApp });
+setInterval(() => { // snapshot untuk restart berikut; hanya sesudah feed hidup supaya restart cepat beruntun tidak menimpa data sesi lalu dengan sesi kosong
+  if (stats.notifications > 0) { try { saveSnapshot(snapshotFile, stateJson()); } catch (e) { console.log(`[nixon-burst] snapshot miniapp gagal: ${e.message}`); } }
+}, 10000);
 setInterval(() => { // cleanup berkala: buang mint selesai screening/sepi
   let removed = 0;
   for (const t of tiers) removed += t.det.cleanup().removed;
