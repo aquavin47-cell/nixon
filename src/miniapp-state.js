@@ -44,7 +44,7 @@ export function summarizePrevious(snapshot, currentStartedAt) {
 
 export function startMiniAppServer({ port, stateJson, render, log = console.log, retryMs = 1000, maxRetries = Infinity }) {
   // State dihitung ulang itu mahal (stats semua tier) dan thread-nya
-  // sama dengan loop exit 20 detik: cache 1 detik + rate-limit per IP
+  // sama dengan loop exit 18 detik: cache 1 detik + rate-limit per IP
   // supaya hammering publik tidak menunda exit.
   let cache = null, cacheAt = 0;
   const cachedState = () => {

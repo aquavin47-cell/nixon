@@ -5,7 +5,7 @@
 // Streaming logsSubscribe pump.fun real-time (default), deteksi burst
 // buy sub-menit, hanya tier awal5 (live-readiness), konfirmasi aktivitas
 // berlanjut anti-stale sebelum sinyal diterbitkan dari stream yang sama, paper exit
-// 20 (utama)/33/60 detik, biaya pulang-pergi 3% (config).
+// 18 (utama)/30/60 detik, biaya pulang-pergi 3% (config).
 // Pump.fun: event trade didekode langsung dari log (tanpa fetch/429).
 // PumpSwap fetch OPSIONAL (default mati demi CPU ringan): aktifkan
 // BURST_PUMPSWAP_FETCH=1 di .env VPS. Bila aktif, fetch getTransaction
@@ -73,7 +73,7 @@ const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
   ...t,
   det: new BurstDetector({ ...(cfg.burst_continuation || {}), ...(cfg.burst_memory || {}), ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
-  book: new PaperBook({ ...(cfg.burst_memory || {}), ...(cfg.burst_trigger_shadow ? { triggerShadow: cfg.burst_trigger_shadow } : {}), ...(cfg.burst_bundle_shadow ? { bundleShadow: cfg.burst_bundle_shadow } : {}), sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [20, 33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
+  book: new PaperBook({ ...(cfg.burst_memory || {}), ...(cfg.burst_trigger_shadow ? { triggerShadow: cfg.burst_trigger_shadow } : {}), ...(cfg.burst_bundle_shadow ? { bundleShadow: cfg.burst_bundle_shadow } : {}), sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [18, 30, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
   signals: 0, mints: new Set(), uniqueBase: 0, lastSignalAt: null,
 }));
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
@@ -227,7 +227,7 @@ function stateJson() {
       // Ekstrapolasi per hari hanya sesi >=1 jam; sesi pendek angkanya liar.
       signalsPerDay: elapsedSec >= 3600 ? Math.round(t.signals / elapsedSec * 86400) : null,
       paper: t.book.stats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
-      curve20: curve(t.book, 20),
+      curve18: curve(t.book, 18),
     })),
     live: {
       mode: lv.mode, readiness: { ...lv.readiness, walletPublicKey: trunc(lv.readiness?.walletPublicKey) },
@@ -415,19 +415,19 @@ if (DEMO) {
   }
   const arc = tiers[0];
   if (tiers.length !== 1 || arc.name !== 'awal5' || arc.signals !== 1) { console.error('DEMO FAIL sinyal awal5', tiers.map(t=>t.name), arc.signals); process.exit(1); }
-  for (const t of tiers) for (const p of t.book.open) p.openedAt -= 21000;
+  for (const t of tiers) for (const p of t.book.open) p.openedAt -= 19000;
   processTrade({ mint, owner: 'buyerX', side: 'buy', sol: 1.1, tokens: 1e7, priceSol: 1.1e-7, signature: 'demoX' });
-  const ex = arc.book.done[0]?.exits?.[20] || arc.book.open[0]?.exits?.[20];
+  const ex = arc.book.done[0]?.exits?.[18] || arc.book.open[0]?.exits?.[18];
   if (!ex || Math.abs(ex.netPct - 7) > 0.01) { console.error('DEMO FAIL exit', ex); process.exit(1); }
   const bc = arc.book.bundleCompareStats();
   if (bc.buckets.find(b=>b.key==='bundle_tidak_terukur')?.n !== 1 || bc.coverage !== 0) { console.error('DEMO FAIL bundleCompare', bc); process.exit(1); }
   const tc = arc.book.triggerCompareStats();
   if (tc.buckets.find(b=>b.key==='utama')?.n !== 1 || tc.buckets.find(b=>b.key==='keduanya')?.signals !== 1) { console.error('DEMO FAIL triggerCompare', tc); process.exit(1); }
-  console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit20 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
+  console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit18 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 utama/order, 33/60 pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (unverified diterima live sama seperti paper), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint stream ${endpoints[0].label}, rpc eksekusi ${redactRpcUrl(live.executor.rpcUrl)}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [18, 30, 60]).join('/')} dtk (${(cfg.burst_exits_sec ?? [18, 30, 60])[0]} utama/order, ${(cfg.burst_exits_sec ?? [18, 30, 60]).slice(1).join('/')} pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (unverified diterima live sama seperti paper), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint stream ${endpoints[0].label}, rpc eksekusi ${redactRpcUrl(live.executor.rpcUrl)}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

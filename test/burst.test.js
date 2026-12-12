@@ -36,11 +36,11 @@ ok(sig2 === null, 'buy share rendah tidak sinyal');
 const book = new PaperBook({ roundTripCostPct: 3 });
 book.openSignal({ mint: 'M', at: 0, entryPriceSol: 1e-6 });
 const ex1 = book.onTrade({ mint: 'M', priceSol: 1.1e-6 }, 34000).filter(e => e.kind === 'time');
-ok(ex1.length === 2 && ex1.some(e => e.sec === 20) && ex1.some(e => e.sec === 33 && Math.abs(e.netPct - 7) < 0.01), 'exit 20 utama + 33 pembanding net');
-ok(book.stats().exit20s.n === 1, 'stats exit20 tampil sebelum posisi selesai');
+ok(ex1.length === 2 && ex1.some(e => e.sec === 18) && ex1.some(e => e.sec === 30 && Math.abs(e.netPct - 7) < 0.01), 'exit 18 utama + 30 pembanding net');
+ok(book.stats().exit18s.n === 1, 'stats exit18 tampil sebelum posisi selesai');
 const ex2 = book.onTrade({ mint: 'M', priceSol: 0.9e-6 }, 61000).filter(e => e.kind === 'time');
 ok(ex2.length === 1 && ex2[0].sec === 60 && ex2[0].netPct < 0, 'exit 60 rugi');
-ok(book.stats().exit33s.n === 1, 'stats');
+ok(book.stats().exit30s.n === 1, 'stats');
 
 const book2 = new PaperBook();
 ok(book2.cfg.sizeSol === 0.1, 'size default 0.1 SOL');
@@ -49,7 +49,7 @@ book2.onTrade({ mint: 'Z', priceSol: 1.2 }, 5000);
 const swept = book2.sweep(100000).filter(e => e.kind === 'time');
 ok(swept.length === 3 && swept.every(e => e.stale && e.priceSol === 1.2 && e.pnlSol != null), 'sweep pakai harga terakhir, stale dilabeli, PnL dihitung');
 ok(Math.abs(swept[0].netPct - 17) < 0.01 && Math.abs(swept[0].pnlSol - 0.017) < 1e-9, 'pnl size 0.1 dari harga terakhir');
-ok(book2.stats().exit33s.n === 1 && book2.stats().exit33s.stale === 1 && book2.stats().exit33s.fresh.n === 0, 'stats stale terpisah tapi terhitung');
+ok(book2.stats().exit30s.n === 1 && book2.stats().exit30s.stale === 1 && book2.stats().exit30s.fresh.n === 0, 'stats stale terpisah tapi terhitung');
 
 const book3 = new PaperBook({ roundTripCostPct: 3 });
 book3.openSignal({ mint: 'V', at: 0, entryPriceSol: 1 });
@@ -148,7 +148,7 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   for (let i = 0; i < 6; i++) usig = du.add({ mint: 'UB', owner: 'same'+(i%2), side: 'buy', sol: 0.6, priceSol: 1e-7 }, 70000 + i*500) || usig;
   ok(usig === null && du.filterStats.rejectedUniqueBuyers === 1 && du.filterStats.accepted === 0, 'buyer unik <3 ditolak sebelum sinyal');
 }
-// Pembanding trigger: momentum + buyer unik utama, dinilai exit 20
+// Pembanding trigger: momentum + buyer unik utama, dinilai exit 18
 {
   const b = new PaperBook({ roundTripCostPct: 3 });
   const mk = (mint, momentumPct, uniqueBuyers, exitPrice) => {
@@ -163,7 +163,7 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   ok(by('utama').signals === 3 && by('utama').n === 3 && Math.abs(by('utama').expectancyNetPct - (-3)) < 0.01, 'triggerCompare utama semua sinyal');
   ok(by('momentum_belum_ekstrem').n === 2 && Math.abs(by('momentum_belum_ekstrem').expectancyNetPct - 2) < 0.01, 'momentum <=15% expectancy');
   ok(by('spike_ditolak').n === 1 && by('spike_ditolak').expectancyNetPct === -13, 'spike >15% kelompok tertolak');
-  ok(by('buyer_unik_cukup').n === 1 && by('buyer_unik_cukup').expectancyNetPct === 7 && tc.exitSec === 20, 'buyer unik >=3 utama, compare exit 20');
+  ok(by('buyer_unik_cukup').n === 1 && by('buyer_unik_cukup').expectancyNetPct === 7 && tc.exitSec === 18, 'buyer unik >=3 utama, compare exit 18');
   ok(by('buyer_unik_kurang').n === 2 && by('keduanya').signals === 1 && by('keduanya').n === 1, 'buyer kurang + keduanya');
   ok(by('utama').seNetPct != null && !('nets' in b.triggerCompare.utama), 'agregat hemat RAM tanpa nets');
   // momentum jendela dari detector features
@@ -186,11 +186,11 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   const capped = mk(5), full = mk(10000);
   ok(capped.done.length === 5 && capped.archivedPositions === 45, 'done dibatasi, sisanya arsip');
   ok(!('features' in capped.done[0]), 'payload features dibuang dari done');
-  const a = capped.stats().exit33s, f = full.stats().exit33s;
+  const a = capped.stats().exit30s, f = full.stats().exit30s;
   ok(a.n === f.n && a.expectancyNetPct === f.expectancyNetPct && a.totalPnlSol === f.totalPnlSol && a.medianNetPct === f.medianNetPct, 'statistik arsip = statistik penuh');
   const va = capped.variantStats().tp10_sl10, vf = full.variantStats().tp10_sl10;
   ok(va.n === vf.n && va.tp === vf.tp && va.expectancyNetPct === vf.expectancyNetPct, 'statistik varian arsip utuh');
-  ok(capped.curve(33).length <= 11 && Math.abs(capped.curve(33).at(-1).pnl - f.totalPnlSol) < 1e-6, 'kurva ringkas, ujung = total PnL');
+  ok(capped.curve(30).length <= 11 && Math.abs(capped.curve(30).at(-1).pnl - f.totalPnlSol) < 1e-6, 'kurva ringkas, ujung = total PnL');
 }
 console.log('burst-stream ' + n + ' check PASS');
 

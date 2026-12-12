@@ -8,24 +8,24 @@ const state = {
     name, cfg: { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 }, filterStats: { candidates: 5, rejectedAge: 1, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 1, rejectedMomentum: 2 },
     signals: 3, uniqueMints: 3, signalsPerDay: 72, open: 1,
     paper: {
-      exit20s: { n: 2, wr: 0.5, expectancyNetPct: 2.0, totalPnlSol: 0.04, stale: 1 },
-      exit33s: { n: 2, wr: 0.5, expectancyNetPct: 1.2, totalPnlSol: 0.024 },
+      exit18s: { n: 2, wr: 0.5, expectancyNetPct: 2.0, totalPnlSol: 0.04, stale: 1 },
+      exit30s: { n: 2, wr: 0.5, expectancyNetPct: 1.2, totalPnlSol: 0.024 },
       exit60s: { n: 2, wr: 0.5, expectancyNetPct: -0.5, totalPnlSol: -0.01 },
     },
-    triggerCompare: { exitSec: 33, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (momentum ≤15%)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Utama + shadow buyer unik', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
-    bundleCompare: { exitSec: 33, maxBundlePct: 10, windowSec: 1, measuredSignals: 2, totalSignals: 3, coverage: 0.667, buckets: [{ key:'lolos_bundle', label:'Shadow lolos bundle ≤10% supply/1dtk', signals:2, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0, avgBundlePct:2.5 }, { key:'bundle_tidak_terukur', label:'Bundle tidak terukur (create tak teramati)', signals:1, n:0, wr:null, expectancyNetPct:null, seNetPct:null, totalPnlSol:0, stale:0, avgBundlePct:null }] },
-    curve33: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
+    triggerCompare: { exitSec: 18, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (momentum ≤15%)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Utama + shadow buyer unik', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
+    bundleCompare: { exitSec: 18, maxBundlePct: 10, windowSec: 1, measuredSignals: 2, totalSignals: 3, coverage: 0.667, buckets: [{ key:'lolos_bundle', label:'Shadow lolos bundle ≤10% supply/1dtk', signals:2, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0, avgBundlePct:2.5 }, { key:'bundle_tidak_terukur', label:'Bundle tidak terukur (create tak teramati)', signals:1, n:0, wr:null, expectancyNetPct:null, seNetPct:null, totalPnlSol:0, stale:0, avgBundlePct:null }] },
+    curve18: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
   live: { readiness: { live: false, dryRun: true, route: 'pumpportal', walletConfigured: false },
-    tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+    tier: 'awal5', sizeSol: 0.1, exitSec: 18,
     risk: { dailyPnlSol: 0.007, tradesToday: 2, openPositions: 1, killSwitch: false },
     balance: { mode: 'paper', source: 'paper', sol: 0.507, startSol: 0.5, realizedPnlSol: 0.007, openExposureSol: 0.1, unrealizedPnlSol: -0.002, closedTrades: 1 },
     paperBalance: { startSol: 0.5, realizedPnlSol: 0.007, balanceSol: 0.507, openExposureSol: 0.1, unrealizedPnlSol: -0.002, equitySol: 0.505, closedTrades: 1 },
     openPositions: [{ mint: 'MintOpen111111111111111111111111111111111', tier: 'awal5', openedAt: Date.now() - 10000, sizeSol: 0.1, ageSec: 10, exitInSec: 23, entryMcSol: 100, currentMcSol: 98, unrealizedNetPct: -2, unrealizedPnlSol: -0.002 }],
-    closedTrades: [{ mint: 'MintClose11111111111111111111111111111111', tier: 'awal5', openedAt: Date.now() - 40000, closedAt: Date.now() - 7000, sizeSol: 0.1, holdSec: 33, reason: 'time', entryMcSol: 100, exitMcSol: 110, netPct: 7, pnlSol: 0.007 }],
+    closedTrades: [{ mint: 'MintClose11111111111111111111111111111111', tier: 'awal5', openedAt: Date.now() - 40000, closedAt: Date.now() - 7000, sizeSol: 0.1, holdSec: 18, reason: 'time', entryMcSol: 100, exitMcSol: 110, netPct: 7, pnlSol: 0.007 }],
     stats: { candidates: 1, filterPass: 1, filterReject: 0, unverified: 0, orders: 1, exits: 0, riskReject: 0, errors: 0 },
-    filterCompare: { exitSec: 33, pending: 1, closed: 2, dropped: 0, buckets: [
+    filterCompare: { exitSec: 18, pending: 1, closed: 2, dropped: 0, buckets: [
       { key: 'lolos_filter', label: 'Lolos filter', n: 1, wr: 1, expectancyNetPct: 7, seNetPct: null, totalPnlSol: 0.007, stale: 0 },
       { key: 'alasan:dev', label: 'Ditolak: dev', n: 1, wr: 1, expectancyNetPct: 17, seNetPct: null, totalPnlSol: 0.017, stale: 0 },
     ] } },
@@ -50,8 +50,8 @@ assert.match(html, /\/api\/state\?t=/);
 assert.match(html, /Pengungkapan risiko/);
 assert.match(html, /Kesiapan live/);
 assert.match(html, /Perbandingan filter \(shadow paper\)/);
-assert.match(html, /Exit 20s \(utama\)/);
-assert.match(html, /WR 20s/);
+assert.match(html, /Exit 18s \(utama\)/);
+assert.match(html, /WR 18s/);
 assert.match(html, /filtercmp/);
 assert.match(html, /Perbandingan trigger/);
 assert.match(html, /syarat trigger utama/);
@@ -63,7 +63,7 @@ assert.match(html, /bundle TIDAK ditolak/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.match(html, /<details>/);
-assert.doesNotMatch(html, /PnL sinyal 20s/); // angka utama sederhana, PnL sinyal hanya di detail
+assert.doesNotMatch(html, /PnL sinyal 18s/); // angka utama sederhana, PnL sinyal hanya di detail
 assert.match(html, /Saldo wallet/);
 assert.match(html, /PnL hari ini/);
 assert.match(html, /Trade hari ini/);

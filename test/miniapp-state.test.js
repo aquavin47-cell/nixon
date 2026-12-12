@@ -16,7 +16,7 @@ assert.equal(loadSnapshot(file), null);
 // Roundtrip snapshot sesi lalu.
 const prev = {
   startedAt: 1000, updatedAt: 2000, notifications: 12345, trades: 678,
-  tiers: [{ name: 'awal5', signals: 42, open: 1, paper: { exit33s: { n: 40, wr: 0.45, expectancyNetPct: 1.1, totalPnlSol: 0.044 } } }],
+  tiers: [{ name: 'awal5', signals: 42, open: 1, paper: { exit30s: { n: 40, wr: 0.45, expectancyNetPct: 1.1, totalPnlSol: 0.044 } } }],
   recentSignals: [{ tier: 'awal5', mint: 'Mint111', at: 1900 }],
 };
 saveSnapshot(file, prev);
@@ -27,7 +27,7 @@ assert.ok(loaded.savedAt >= 2000);
 // Sesi sebelumnya diringkas; snapshot sesi yang sama diabaikan.
 const sum = summarizePrevious(loaded, 5000);
 assert.equal(sum.notifications, 12345);
-assert.equal(sum.tiers[0].paper.exit33s.n, 40);
+assert.equal(sum.tiers[0].paper.exit30s.n, 40);
 assert.equal(summarizePrevious(loaded, 1000), null);
 assert.equal(summarizePrevious(null, 5000), null);
 

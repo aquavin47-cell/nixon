@@ -55,7 +55,7 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 
 // --- PaperBook: expectancy lolos vs ditolak shadow, order tak berubah ---
 {
-  const b = new PaperBook({ roundTripCostPct: 3, bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 33 } });
+  const b = new PaperBook({ roundTripCostPct: 3, bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 18 } });
   const mk = (mint, bundle, exitPrice) => {
     b.openSignal({ mint, at: 0, entryPriceSol: 1, windowSec: 5, bundle });
     b.onTrade({ mint, priceSol: exitPrice }, 34000);
@@ -72,7 +72,7 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
   ok(by('ditolak_bundle').signals === 1 && by('ditolak_bundle').expectancyNetPct === -13, 'ditolak bundle >10% expectancy');
   ok(by('bundle_ekstrem').signals === 1 && by('bundle_ekstrem').avgBundlePct === 25, 'ekstrem >20% subset ditolak');
   ok(by('bundle_tidak_terukur').signals === 2 && by('bundle_tidak_terukur').n === 2, 'tidak terukur kelompok sendiri');
-  ok(bc.measuredSignals === 3 && bc.totalSignals === 5 && bc.coverage === 0.6, 'coverage terukur dilaporkan');
+  ok(bc.exitSec === 18 && bc.measuredSignals === 3 && bc.totalSignals === 5 && bc.coverage === 0.6, 'coverage terukur + exit utama 18 dilaporkan');
   ok(by('lolos_bundle').avgBundlePct === 6 && by('bundle_tidak_terukur').avgBundlePct === null, 'rata-rata bundle per kelompok');
 }
 console.log('bundle ' + n + ' check PASS');

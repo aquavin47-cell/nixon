@@ -1,5 +1,5 @@
-// Detektor burst buy sub-menit + paper exit 20 (utama)/33/60 detik.
-// Versi tes eliminasi 2026-12-12: exit order 20 detik; 33/60 pembanding.
+// Detektor burst buy sub-menit + paper exit 18 (utama)/30/60 detik.
+// Keputusan user 2026-12-13: exit order 18 detik; 30/60 pembanding.
 // Varian TP/SL shadow dinilai dari stream yang sama (bukan aturan utama)
 // supaya pilihan TP/SL vs time-exit diputuskan dari data, bukan tebakan.
 export class BurstDetector {
@@ -254,7 +254,7 @@ export const DEFAULT_TPSL_VARIANTS = [
 export class PaperBook {
   constructor(cfg = {}) {
     this.cfg = {
-      sizeSol: 0.1, exitsSec: [20, 33, 60], roundTripCostPct: 3,
+      sizeSol: 0.1, exitsSec: [18, 30, 60], roundTripCostPct: 3,
       // Grace menunggu trade pertama sesudah deadline sebelum memakai
       // harga terakhir yang diketahui.
       exitGraceSec: 10,
@@ -266,14 +266,14 @@ export class PaperBook {
       // statistik kumulatif & kurva tetap utuh, objek besar dibuang.
       maxDone: 2000, curveMaxPoints: 300,
       // Pembanding trigger awal5: momentum <=15% kini syarat utama
-      // detector; buyer unik tetap shadow. Dinilai exit 33dtk.
-      triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 20 },
+      // detector; buyer unik tetap shadow. Dinilai exit utama 18dtk.
+      triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 18 },
       // Shadow bundle block-0 ala trench.bot: persen supply dibeli
       // detik pertama sesudah create. Ambang <=10% pilihan asisten
       // (sampel live 2026-12-12, 28 create: median 0,65%, p90
       // ~10,25%, >20% hanya 2) — bukan ambang resmi trench.bot.
       // Hanya label pembanding; order utama tidak berubah.
-      bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 20 },
+      bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 18 },
       ...cfg,
     };
     this.open = [];
@@ -377,14 +377,14 @@ export class PaperBook {
   }
   _recordTriggerCompare(pos, e) {
     if (e.kind !== 'time') return;
-    if (e.sec === (this.cfg.triggerShadow?.exitSec ?? 20)) for (const g of pos.triggerGroups || ['utama']) {
+    if (e.sec === (this.cfg.triggerShadow?.exitSec ?? 18)) for (const g of pos.triggerGroups || ['utama']) {
       const a = this.triggerCompare[g]; if (!a) continue;
       a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
       if (e.netPct > 0) a.wins++;
       if (e.stale) a.stale++;
     }
-    // Shadow bundle dinilai pada exit yang sama (33dtk).
-    if (e.sec !== (this.cfg.bundleShadow?.exitSec ?? 20)) return;
+    // Shadow bundle dinilai pada exit utama yang sama (18dtk).
+    if (e.sec !== (this.cfg.bundleShadow?.exitSec ?? 18)) return;
     for (const g of pos.bundleGroups || ['bundle_tidak_terukur']) {
       const a = this.bundleCompare[g]; if (!a) continue;
       a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
@@ -403,7 +403,7 @@ export class PaperBook {
       keduanya: 'Utama (momentum + buyer unik)',
     };
     return {
-      exitSec: cfg.exitSec ?? 20,
+      exitSec: cfg.exitSec ?? 18,
       maxMomentumPct: cfg.maxMomentumPct ?? 15,
       minUniqueBuyers: cfg.minUniqueBuyers ?? 3,
       buckets: Object.entries(this.triggerCompare).map(([key, a]) => {
@@ -429,7 +429,7 @@ export class PaperBook {
     const measuredSignals = this.bundleCompare.lolos_bundle.signals + this.bundleCompare.ditolak_bundle.signals;
     const totalSignals = measuredSignals + this.bundleCompare.bundle_tidak_terukur.signals;
     return {
-      exitSec: cfg.exitSec ?? 20,
+      exitSec: cfg.exitSec ?? 18,
       maxBundlePct: maxPct,
       windowSec: cfg.windowSec ?? 1,
       measuredSignals, totalSignals,

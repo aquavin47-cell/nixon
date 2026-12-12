@@ -10,8 +10,11 @@ menghapus file. Yang tersisa hanya versi tes ini.
   buy share ≥0,8, momentum ≤15%, **buyer unik ≥3** (syarat utama;
   data: +1,08% n=914 vs <3 −3,00% n=133), umur teramati ≥60 detik,
   MC 30–300 SOL, konfirmasi aktivitas berlanjut 2 trade/3 detik.
-- **Exit utama/order 20 detik** (data: +1,04% vs 33s +0,56%,
-  60s −0,15%). Exit 33/60 hanya pembanding paper.
+- **Exit utama/order 18 detik** (keputusan user 2026-12-13;
+  sebelumnya exit 20 detik dari data sesi eliminasi: +1,04% vs
+  33s +0,56%, 60s −0,15%). Exit **30/60** hanya pembanding paper.
+  Tabel trigger/bundle/filter dinilai pada exit utama 18 detik dan
+  mengikuti filter terbaru (unverified diterima paper & live sama).
 - **Bundle block-0 tidak ditolak**, hanya label pembanding
   (data terbalik: >10% supply +1,21% n=413 vs ≤10% −2,56% n=112).
 - **Filter RugCheck pra-hitung/cache, tidak memblokir entry**:
@@ -51,7 +54,7 @@ Mini App port 8788, angka utama sederhana: saldo, PnL hari ini,
 trade hari ini. Mode paper saldo = saldo paper order; mode LIVE
 saldo = saldo SOL wallet on-chain (getBalance RPC, sinkron ±10 dtk
 + sesudah order, badge LIVE). Detail performa (expectancy/PnL
-sinyal, tabel trigger/bundle/filter exit 20) tetap di lipatan.
+sinyal, tabel trigger/bundle/filter exit 18) tetap di lipatan.
 Stream logsSubscribe pump.fun decode log (tanpa fetch per trade);
 PumpSwap decode log opsional default mati (`BURST_PUMPSWAP_LOG=1`).
 RPC satu sumber untuk stream + eksekusi + claim rent

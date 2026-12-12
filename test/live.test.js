@@ -103,7 +103,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
 {
   const logs = [];
   const eng = new LiveEngine({
-    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 },
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18 },
     env: {}, log: r => logs.push(r), enrichmentEnabled: false,
   });
   const mint = 'MintBurst1111111111111111111111111111111';
@@ -152,7 +152,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(filterReasonKey('top3_buyer_share_0.982>0.6') === 'top3_buyer_share', 'normalisasi top3');
   ok(filterReasonKey('holders_rendah_2<30_belum_terindeks') === 'holders_rendah', 'normalisasi holders rendah');
   const closed = [];
-  const fc = new FilterComparison({ exitSec: 33, sizeSol: 0.1, roundTripCostPct: 3, maxPending: 2 },
+  const fc = new FilterComparison({ exitSec: 18, sizeSol: 0.1, roundTripCostPct: 3, maxPending: 2 },
     r => closed.push(r));
   const t0 = 1000000;
   const pass = fc.start({ mint: 'Lolos111', at: t0, entryPriceSol: 1e-7, pass: true, unverified: [] });
@@ -184,7 +184,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   const logs = [];
   const badReport = { ...report, creatorBalance: 2.6e14 }; // dev 26%
   const eng = new LiveEngine({
-    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 }, env: {},
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18 }, env: {},
     log: r => logs.push(r),
     fetchFn: async () => ({ ok: true, json: async () => badReport }),
   });
@@ -205,11 +205,11 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(st.buckets.find(b => b.key === 'alasan:dev').expectancyNetPct === 17, 'Mini App state: expectancy alasan dev');
 }
 // Filter non-blocking: RugCheck menggantung tidak menahan entry paper,
-// entry pada harga sinyal, exit 20; bundle besar tidak ditolak.
+// entry pada harga sinyal, exit 18; bundle besar tidak ditolak.
 {
   const logs = [];
   const eng = new LiveEngine({
-    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 }, env: {},
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18 }, env: {},
     log: r => logs.push(r),
     fetchFn: () => new Promise(() => {}), // tidak pernah selesai
   });
@@ -328,7 +328,7 @@ console.log(`live.test balance PASS ${n} check`);
   const logs = [];
   const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
     SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
-  const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 },
+  const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18 },
     env: liveEnv, log: r => logs.push(r),
     fetchFn: async (url, opts) => opts?.method === 'POST'
       ? { ok: true, json: async () => ({ result: { value: 500000000 } }) }
@@ -365,7 +365,7 @@ console.log(`live.test balance PASS ${n} check`);
   const logs = [];
   const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
     SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
-  const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 },
+  const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18 },
     env: liveEnv, log: r => logs.push(r), enrichmentEnabled: false,
     fetchFn: async () => ({ ok: true, json: async () => ({ result: { value: 500000000 } }) }) });
   eng.executor.walletBalance = { sol: 1, lamports: 1000000000, at: Date.now(), error: null };
@@ -392,7 +392,7 @@ console.log(`live.test prefetch PASS ${n} check`);
     const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
       SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
       SOLANA_RPC_URL: 'https://rpc.example' };
-    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18,
       sellRetryAttempts: 5, sellRetryDelayMs: 0, sellRetrySweepDelayMs: 5000, ...cfg },
       env: liveEnv, log: r => logs.push(r), enrichmentEnabled: false,
       fetchFn: async () => ({ ok: true, json: async () => ({ result: { value: 500000000 } }) }) });
@@ -514,7 +514,7 @@ console.log(`live.test sell-retry PASS ${n} check`);
     const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
       SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
       SOLANA_RPC_URL: 'https://rpc.example' };
-    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18,
       sellRetryAttempts: 3, sellRetryDelayMs: 0, ...cfg },
       env: liveEnv, log: r => logs.push(r),
       fetchFn: fetchFn || (async url => String(url).includes('rugcheck')
@@ -600,7 +600,7 @@ console.log(`live.test sell-retry PASS ${n} check`);
     const stateFile = path.join(dir, 'live-state.json');
     const key = JSON.stringify([...crypto.randomBytes(32)]);
     const mk = logs => {
-      const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20, stateFile },
+      const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18, stateFile },
         env: { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
           SOLANA_PRIVATE_KEY: key, SOLANA_RPC_URL: 'https://rpc.example' },
         log: r => logs.push(r),
@@ -663,7 +663,7 @@ console.log(`live.test audit PASS ${n} check`);
       'sell saldo nol: sell_zero_balance tanpa kirim tx 0 amount');
   }
   const mkLive = (logs, cfg = {}) => {
-    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18,
       sellRetryAttempts: 5, sellRetryDelayMs: 0, ...cfg },
       env: liveEnv, log: r => logs.push(r), enrichmentEnabled: false,
       fetchFn: async () => ({ ok: true, json: async () => ({ result: { value: 500000000 } }) }) });

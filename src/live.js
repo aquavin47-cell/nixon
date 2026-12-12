@@ -599,7 +599,7 @@ export class Executor {
         slippage: slippagePct ?? this.cfg.slippagePct,
         priorityFee: this.cfg.priorityFeeSol,
         // Sell 'auto': token bisa sudah migrasi ke PumpSwap dalam
-        // 20 dtk hold; pool 'pump' memaksa bonding curve yang sudah
+        // 18 dtk hold; pool 'pump' memaksa bonding curve yang sudah
         // tutup. Buy tetap 'pump' (universe bonding curve).
         pool: action === 'sell' ? 'auto' : 'pump',
       }),
@@ -738,7 +738,7 @@ const COMPARE_LABELS = {
 };
 export class FilterComparison {
   constructor(cfg = {}, onClose = () => {}) {
-    this.cfg = { exitSec: 20, sizeSol: 0.1, roundTripCostPct: 3,
+    this.cfg = { exitSec: 18, sizeSol: 0.1, roundTripCostPct: 3,
       maxPending: 500, exitGraceSec: 10, stalePriceAgeSec: 10, ...cfg };
     this.onClose = onClose;
     this.pending = new Map(); // id -> kandidat shadow (kecil, terbatas)
@@ -846,7 +846,7 @@ export class FilterComparison {
 export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
-      tier: 'awal5', sizeSol: 0.1, exitSec: 20, tpPct: null, slPct: null,
+      tier: 'awal5', sizeSol: 0.1, exitSec: 18, tpPct: null, slPct: null,
       // Versi tes eliminasi 2026-12-12: filter RugCheck pra-hitung/
       // cache, TIDAK memblokir entry (gap harga sinyal->keputusan
       // -2,68pp sesi 4,71 jam). Cache miss = unverified jalan
@@ -1394,7 +1394,7 @@ export class LiveEngine {
     }
     const pos = { mint: sig.mint, tier: tierName,
       // Jam exit dari fill (live) / sinyal (paper), bukan sinyal live
-      // yang confirm-nya bisa makan 15-20 dtk dari hold 20 dtk.
+      // yang confirm-nya bisa makan 15-20 dtk dari hold 18 dtk.
       // Jam exit dari waktu KIRIM buy (≈fill, selisih <1-2 dtk),
       // bukan sesudah konfirmasi+delta yang dulu menggeser deadline.
       openedAt: this.executor.mode.live

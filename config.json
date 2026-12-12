@@ -1,7 +1,7 @@
 {
   "burst_exits_sec": [
-    20,
-    33,
+    18,
+    30,
     60
   ],
   "burst_fetch_stale_ms": 2000,
@@ -61,7 +61,7 @@
   "burst_live": {
     "tier": "awal5",
     "sizeSol": 0.1,
-    "exitSec": 20,
+    "exitSec": 18,
     "tpPct": null,
     "slPct": null,
     "roundTripCostPct": 3,
@@ -141,12 +141,12 @@
   "burst_trigger_shadow": {
     "maxMomentumPct": 15,
     "minUniqueBuyers": 3,
-    "exitSec": 20
+    "exitSec": 18
   },
   "burst_bundle_shadow": {
     "maxBundlePct": 10,
     "windowSec": 1,
-    "exitSec": 20,
+    "exitSec": 18,
     "keepSec": 7200,
     "maxTracked": 10000
   },
