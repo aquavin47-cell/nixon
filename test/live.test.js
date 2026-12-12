@@ -253,3 +253,90 @@ console.log(`live.test PASS ${n} check`);
   ok(pst.balance.mode === 'paper' && pst.balance.source === 'paper' && pst.balance.sol === 0.5 && paperCalls === 0, 'paper: saldo paper 0,5 tanpa fetch wallet');
 }
 console.log(`live.test balance PASS ${n} check`);
+
+// Prefetch/cache RugCheck 2026-12-13: prioritas, TTL gagal pendek,
+// refresh-ahead, jeda 429, live fail-closed utuh.
+{
+  // Antrean prioritas: penuh -> prioritas rendah digusur yang tinggi
+  const eng = new LiveEngine({ cfg: { tier: 'awal5', prefetchMaxInFlight: 1, prefetchMaxQueue: 2 },
+    env: {}, log: () => {}, fetchFn: () => new Promise(() => {}) });
+  eng.prefetch('Sibuk111', 10); // masuk in-flight (fetch menggantung)
+  eng.prefetch('Rendah111', 1); eng.prefetch('Sedang111', 5);
+  eng.prefetch('Tinggi111', 90); // menggusur Rendah111
+  const queued = eng.prefetchQueue.map(q => q.mint);
+  ok(queued.includes('Tinggi111') && queued.includes('Sedang111') && !queued.includes('Rendah111')
+    && eng.stats.prefetchEvicted === 1, 'antrean prioritas: rendah digusur tinggi');
+  eng.prefetch('Sedang111', 99); // upgrade prioritas antrean
+  ok(eng.prefetchQueue.find(q => q.mint === 'Sedang111').priority === 99, 'prioritas antrean bisa naik');
+}
+{
+  // Gagal fetch tidak mengunci cache 60dtk: backoff pendek lalu retry
+  let calls = 0;
+  const eng = new LiveEngine({ cfg: { tier: 'awal5' }, env: {}, log: () => {},
+    fetchFn: async () => { calls++; if (calls === 1) throw new Error('timeout');
+      return { ok: true, json: async () => report }; } });
+  const mint = 'MintRetry111111111111111111111111111111';
+  eng.prefetch(mint, 50);
+  await new Promise(r => setTimeout(r, 10));
+  ok(eng.enrichCache.get(mint).value === null && eng.stats.prefetchFailed === 1, 'gagal tercatat null + statistik');
+  ok(eng.prefetch(mint, 50) === false && calls === 1, 'backoff: belum retry seketika');
+  eng.enrichCache.get(mint).at -= 6000; // lewati TTL gagal 5dtk
+  eng.prefetch(mint, 50);
+  await new Promise(r => setTimeout(r, 10));
+  ok(calls === 2 && eng.enrichCache.get(mint).value.totalHolders === 250, 'retry sesudah TTL gagal mengisi cache');
+  // Refresh-ahead: cache lengkap menua tetap dilayani + refresh latar
+  eng.enrichCache.get(mint).at -= 45000;
+  const served = eng._enrichCached(mint);
+  await new Promise(r => setTimeout(r, 10));
+  ok(served.totalHolders === 250 && calls === 3, 'cache lengkap umur 45dtk dilayani + refresh-ahead');
+}
+{
+  // Belum terindeks (holders rendah): TTL pendek, cepat di-refresh
+  let calls = 0;
+  const lowReport = { ...report, totalHolders: 5 };
+  const eng = new LiveEngine({ cfg: { tier: 'awal5' }, env: {}, log: () => {},
+    fetchFn: async () => { calls++; return { ok: true, json: async () => (calls === 1 ? lowReport : report) }; } });
+  const mint = 'MintLowH1111111111111111111111111111111';
+  eng.prefetch(mint, 50);
+  await new Promise(r => setTimeout(r, 10));
+  ok(eng.enrichCache.get(mint).value.totalHolders === 5, 'holders rendah ter-cache');
+  eng.enrichCache.get(mint).at -= 9000; // lewati TTL belum-terindeks 8dtk
+  ok(eng._enrichCached(mint) === null, 'cache belum terindeks kedaluwarsa tidak dilayani');
+  await new Promise(r => setTimeout(r, 10));
+  ok(calls === 2 && eng.enrichCache.get(mint).value.totalHolders === 250, 'refresh holders rendah -> terindeks');
+}
+{
+  // 429: jeda prefetch, antrean jalan lagi sesudah jeda
+  let calls = 0;
+  const eng = new LiveEngine({ cfg: { tier: 'awal5', prefetchRateLimitPauseSec: 0.05 },
+    env: {}, log: () => {},
+    fetchFn: async () => { calls++; if (calls === 1) return { ok: false, status: 429, json: async () => ({}) };
+      return { ok: true, json: async () => report }; } });
+  eng.prefetch('Mint429a111111111111111111111111111111', 50);
+  await new Promise(r => setTimeout(r, 10));
+  ok(eng.stats.prefetchRateLimited === 1 && eng.prefetchPausedUntil > Date.now(), '429 tercatat + jeda prefetch');
+  eng.prefetch('Mint429b111111111111111111111111111111', 50);
+  await new Promise(r => setTimeout(r, 120));
+  ok(calls === 2 && eng.enrichCache.get('Mint429b111111111111111111111111111111').value.totalHolders === 250,
+    'antrean jalan lagi sesudah jeda 429');
+}
+{
+  // Live fail-closed UTUH: cache miss tetap ditolak, tidak order
+  const logs = [];
+  const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+    SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
+  const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 },
+    env: liveEnv, log: r => logs.push(r),
+    fetchFn: async (url, opts) => opts?.method === 'POST'
+      ? { ok: true, json: async () => ({ result: { value: 500000000 } }) }
+      : new Promise(() => {}) });
+  const mint = 'MintLiveMiss111111111111111111111111111';
+  for (let i = 0; i < 10; i++)
+    eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
+  await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
+  const rej = logs.find(l => l.event === 'filter_reject');
+  ok(eng.stats.orders === 0 && rej.reasons.includes('unverified_live_fail_closed'),
+    'live cache miss tetap fail-closed ditolak');
+  clearInterval(eng._balanceTimer);
+}
+console.log(`live.test prefetch PASS ${n} check`);

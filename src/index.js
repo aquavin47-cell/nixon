@@ -91,16 +91,35 @@ async function notify(text) {
   if (r && !r.ok) console.log(`[nixon-burst] telegram gagal ${r.status}`);
 }
 
+// Prioritas prefetch RugCheck: hanya mint band MC awal5 yang dekat
+// sinyal (umur teramati mendekati >=60dtk + aktivitas burst), bukan
+// semua buy — antrean FIFO semua buy membuat mint sinyal tenggelam
+// dan live ditolak unverified (2026-12-13). 0 = tidak di-prefetch.
+function prefetchPriority(det, trade, now) {
+  if (!trade.priceSol) return 0;
+  const mc = trade.priceSol * 1e9;
+  if (mc < 30 || mc > 300) return 0;
+  if (det.pending.has(trade.mint)) return 100; // trigger lolos, menunggu konfirmasi
+  if (trade.side !== 'buy') return 0;
+  const ageSec = (now - (det.firstSeen.get(trade.mint) ?? now)) / 1000;
+  if (ageSec < 30) return 0; // belum bisa sinyal (umur >=60), hemat antrean
+  const arr = det.byMint.get(trade.mint) || [];
+  let trades5 = 0, net5 = 0, trades15 = 0, net15 = 0;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const t = arr[i], dt = now - t.at;
+    if (dt > 15000) break;
+    trades15++; net15 += t.side === 'buy' ? (t.sol || 0) : -(t.sol || 0);
+    if (dt <= 5000) { trades5++; net5 += t.side === 'buy' ? (t.sol || 0) : -(t.sol || 0); }
+  }
+  if (ageSec >= 55 && trades5 >= 2 && net5 >= 0.5) return 60 + Math.min(30, net5 * 5);
+  if (ageSec >= 45 && trades15 >= 4 && net15 >= 1) return 40;
+  if (trades15 >= 3) return 20;
+  if (ageSec >= 60 && (trade.sol || 0) >= 1) return 10;
+  return 0;
+}
 function processTrade(trade, receivedAt = Date.now()) {
   stats.trades++; stats.lastTradeAt = Date.now();
   live.onTrade(trade);
-  // Pra-hitung RugCheck di latar untuk mint aktif dalam band MC
-  // awal5, supaya cache siap sebelum sinyal; tidak memblokir entry,
-  // antrean/konkurensi dibatasi di LiveEngine.
-  if (trade.side === 'buy' && trade.priceSol) {
-    const mc = trade.priceSol * 1e9;
-    if (mc >= 30 && mc <= 300) live.prefetch(trade.mint);
-  }
   const now = Date.now();
   bundleTracker.onTrade(trade, now); // shadow saja, dedupe signature di dalam
   for (const t of tiers) {
@@ -110,6 +129,8 @@ function processTrade(trade, receivedAt = Date.now()) {
         console.log(`[nixon-burst] exit ${t.name} ${ex.sec}s ${ex.mint.slice(0, 8)} net ${ex.netPct}%${ex.stale ? ' (stale)' : ''}`);
     }
     const sig = t.det.add(trade, now);
+    const pf = prefetchPriority(t.det, trade, now);
+    if (pf > 0) live.prefetch(trade.mint, pf);
     if (sig) {
       t.signals++;
       if (t.mints.size >= 10000) { t.uniqueBase += t.mints.size; t.mints.clear(); } // cap RAM; uniqueMints aproksimasi sesudah cap
@@ -327,7 +348,7 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 utama/order, 33/60 pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache tidak memblokir entry, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 utama/order, 33/60 pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (live fail-closed tetap), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

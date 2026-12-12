@@ -66,7 +66,7 @@
     "slPct": null,
     "roundTripCostPct": 3,
     "paperStartBalanceSol": 0.5,
-    "enrichTimeoutMs": 1500,
+    "enrichTimeoutMs": 4000,
     "enrichCacheSec": 60,
     "filters": {
       "minHolders": 30,
@@ -94,8 +94,12 @@
       "priorityFeeSol": 0.0005
     },
     "filterNonBlocking": true,
-    "prefetchMaxInFlight": 2,
-    "prefetchMaxQueue": 100
+    "prefetchMaxInFlight": 6,
+    "prefetchMaxQueue": 300,
+    "enrichIncompleteCacheSec": 8,
+    "enrichFailCacheSec": 5,
+    "enrichRefreshAfterSec": 40,
+    "prefetchRateLimitPauseSec": 15
   },
   "burst_continuation": {
     "continuationSec": 3,

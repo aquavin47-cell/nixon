@@ -121,12 +121,20 @@ export function summarizeRugCheck(report) {
   };
 }
 
-export async function fetchRugCheck(mint, fetchFn = fetch, timeoutMs = 1500) {
-  const r = await fetchFn(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`, {
-    headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!r.ok) throw new Error(`rugcheck http ${r.status}`);
-  return summarizeRugCheck(await r.json());
+export async function fetchRugCheck(mint, fetchFn = fetch, timeoutMs = 4000) {
+  // Latensi RugCheck publik terukur 0,9-1,6 dtk (2026-12-13): timeout
+  // lama 1,5 dtk membuat banyak prefetch gagal -> null -> kandidat live
+  // ditolak unverified. Prefetch di latar, jadi timeout longgar aman;
+  // timer unref supaya tidak menahan proses/test.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs); timer.unref?.();
+  try {
+    const r = await fetchFn(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`, {
+      headers: { accept: 'application/json' }, signal: ctrl.signal,
+    });
+    if (!r.ok) { const e = new Error(`rugcheck http ${r.status}`); e.status = r.status; throw e; }
+    return summarizeRugCheck(await r.json());
+  } finally { clearTimeout(timer); }
 }
 
 export const DEFAULT_FILTERS = {
@@ -500,11 +508,17 @@ export class LiveEngine {
       // cache, TIDAK memblokir entry (gap harga sinyal->keputusan
       // -2,68pp sesi 4,71 jam). Cache miss paper = unverified jalan
       // berlabel; live tetap fail-closed ditolak.
-      filterNonBlocking: true, prefetchMaxInFlight: 2, prefetchMaxQueue: 100,
+      filterNonBlocking: true, prefetchMaxInFlight: 6, prefetchMaxQueue: 300,
+      // TTL cache dibedakan: lengkap 60dtk, belum terindeks 8dtk,
+      // gagal/null 5dtk (dulu semua 60dtk: satu timeout mengunci mint
+      // semenit tanpa retry). Refresh-ahead: cache lengkap umur
+      // >=40dtk diperbarui di latar sambil tetap dilayani.
+      enrichIncompleteCacheSec: 8, enrichFailCacheSec: 5,
+      enrichRefreshAfterSec: 40, prefetchRateLimitPauseSec: 15,
       // Modal acuan saldo paper order (sama dengan acuan risk guard
       // 0,5 SOL); hanya akuntansi tampilan, bukan syarat order.
       paperStartBalanceSol: 0.5,
-      roundTripCostPct: 3, enrichTimeoutMs: 1500, enrichCacheSec: 60,
+      roundTripCostPct: 3, enrichTimeoutMs: 4000, enrichCacheSec: 60,
       filters: {}, risk: {}, execution: {}, ...cfg,
     };
     this.env = env; this.log = log; this.fetchFn = fetchFn;
@@ -517,8 +531,9 @@ export class LiveEngine {
     this.closedTrades = []; // maks 20 trade order terakhir sesi ini
     this.realizedPnlSol = 0; // PnL order tertutup sesi ini (bukan harian)
     this.enrichCache = new Map();
-    this.prefetchInFlight = new Set(); this.prefetchQueue = [];
-    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0 };
+    this.prefetchInFlight = new Set(); this.prefetchQueue = []; // {mint,priority,at}
+    this.prefetchPausedUntil = 0; this._enrichInFlight = new Map();
+    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0 };
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
@@ -578,45 +593,104 @@ export class LiveEngine {
       top3BuyerShare: total ? +(buys.slice(0, 3).reduce((a, b) => a + b, 0) / total).toFixed(3) : null,
     };
   }
-  async _enrich(mint) {
+  _cacheComplete(value) {
+    const minHolders = { ...DEFAULT_FILTERS, ...this.cfg.filters }.minHolders;
+    return !!value && value.totalHolders >= minHolders && value.devPct != null;
+  }
+  _cacheTtlMs(value) {
+    if (!value) return (this.cfg.enrichFailCacheSec ?? 5) * 1000;
+    return (this._cacheComplete(value) ? this.cfg.enrichCacheSec
+      : (this.cfg.enrichIncompleteCacheSec ?? 8)) * 1000;
+  }
+  async _enrich(mint, force = false) {
     if (!this.enrichmentEnabled) return null;
     const c = this.enrichCache.get(mint);
-    if (c && Date.now() - c.at < this.cfg.enrichCacheSec * 1000) return c.value;
-    let value = null;
-    try { value = await fetchRugCheck(mint, this.fetchFn, this.cfg.enrichTimeoutMs); }
-    catch { value = null; }
-    this.enrichCache.set(mint, { at: Date.now(), value });
-    return value;
+    if (!force && c && Date.now() - c.at < c.ttlMs && this._cacheComplete(c.value)) return c.value;
+    if (this._enrichInFlight.has(mint)) return this._enrichInFlight.get(mint);
+    const job = (async () => {
+      let value = null, error = null;
+      try { value = await fetchRugCheck(mint, this.fetchFn, this.cfg.enrichTimeoutMs); }
+      catch (e) {
+        error = String(e.message || e).slice(0, 120);
+        this.stats.prefetchFailed++;
+        if (e.status === 429) { // hormati rate limit API publik: jeda prefetch
+          this.stats.prefetchRateLimited++;
+          this.prefetchPausedUntil = Date.now() + (this.cfg.prefetchRateLimitPauseSec ?? 15) * 1000;
+        }
+      }
+      this.enrichCache.set(mint, { at: Date.now(), value, ttlMs: this._cacheTtlMs(value), error });
+      return value;
+    })();
+    this._enrichInFlight.set(mint, job);
+    try { return await job; } finally { this._enrichInFlight.delete(mint); }
   }
   // Pra-hitung RugCheck di latar (tidak pernah ditunggu entry):
-  // antrean + konkurensi dibatasi supaya tidak menghajar API publik.
-  prefetch(mint) {
+  // antrean PRIORITAS (pending/burst dekat sinyal duluan), bukan FIFO
+  // semua buy band MC — dulu mint sinyal tenggelam di antrean 100
+  // mint acak dengan konkurensi 2. Antrean penuh: prioritas rendah
+  // terlama digusur prioritas lebih tinggi.
+  prefetch(mint, priority = 0) {
     if (!this.enrichmentEnabled || !mint) return false;
     const c = this.enrichCache.get(mint);
-    if (c && Date.now() - c.at < this.cfg.enrichCacheSec * 1000) return false;
-    if (this.prefetchInFlight.has(mint) || this.prefetchQueue.includes(mint)) return false;
-    if (this.prefetchQueue.length >= (this.cfg.prefetchMaxQueue ?? 100)) { this.stats.prefetchDropped++; return false; }
-    this.prefetchQueue.push(mint);
+    let force = false;
+    if (c) {
+      const ageMs = Date.now() - c.at;
+      if (this._cacheComplete(c.value)) {
+        if (ageMs < (this.cfg.enrichRefreshAfterSec ?? 40) * 1000) return false;
+        force = true; // refresh-ahead: paksa fetch, cache tetap dilayani
+      } else if (ageMs < c.ttlMs) return false; // backoff gagal/belum terindeks
+    }
+    if (this.prefetchInFlight.has(mint)) return false;
+    const queued = this.prefetchQueue.find(q => q.mint === mint);
+    if (queued) { if (priority > queued.priority) queued.priority = priority; queued.force = queued.force || force; return true; }
+    if (this.prefetchQueue.length >= (this.cfg.prefetchMaxQueue ?? 300)) {
+      let minIdx = 0;
+      for (let i = 1; i < this.prefetchQueue.length; i++)
+        if (this.prefetchQueue[i].priority < this.prefetchQueue[minIdx].priority) minIdx = i;
+      if (priority <= this.prefetchQueue[minIdx].priority) { this.stats.prefetchDropped++; return false; }
+      this.prefetchQueue.splice(minIdx, 1); this.stats.prefetchEvicted++;
+    }
+    this.prefetchQueue.push({ mint, priority, at: Date.now(), force });
     this._pumpPrefetch();
     return true;
   }
   _pumpPrefetch() {
-    while (this.prefetchInFlight.size < (this.cfg.prefetchMaxInFlight ?? 2) && this.prefetchQueue.length) {
-      const mint = this.prefetchQueue.shift();
+    if (Date.now() < this.prefetchPausedUntil) {
+      if (!this._prefetchPauseTimer) {
+        this._prefetchPauseTimer = setTimeout(() => {
+          this._prefetchPauseTimer = null; this._pumpPrefetch();
+        }, Math.max(10, this.prefetchPausedUntil - Date.now()));
+        this._prefetchPauseTimer.unref?.();
+      }
+      return;
+    }
+    while (this.prefetchInFlight.size < (this.cfg.prefetchMaxInFlight ?? 6) && this.prefetchQueue.length) {
+      let bestIdx = 0;
+      for (let i = 1; i < this.prefetchQueue.length; i++)
+        if (this.prefetchQueue[i].priority > this.prefetchQueue[bestIdx].priority) bestIdx = i;
+      const { mint, force } = this.prefetchQueue.splice(bestIdx, 1)[0];
       this.prefetchInFlight.add(mint); this.stats.prefetchStarted++;
-      this._enrich(mint).catch(() => null).finally(() => {
+      this._enrich(mint, force).catch(() => null).finally(() => {
         this.prefetchInFlight.delete(mint); this.stats.prefetchDone++;
         this._pumpPrefetch();
       });
     }
   }
   // Nilai cache segar saja, sinkron: keputusan entry tidak menunggu
-  // jaringan. Miss memicu prefetch untuk sinyal berikutnya.
+  // jaringan. Miss memicu prefetch prioritas sinyal untuk berikutnya.
+  // Cache kedaluwarsa TIDAK dilayani (fail-closed live utuh); cache
+  // lengkap yang menua dilayani sambil refresh di latar.
   _enrichCached(mint) {
     const c = this.enrichCache.get(mint);
-    if (c && Date.now() - c.at < this.cfg.enrichCacheSec * 1000) { this.stats.filterCacheHit++; return c.value; }
+    if (c && Date.now() - c.at < (c.ttlMs ?? this.cfg.enrichCacheSec * 1000)) {
+      this.stats.filterCacheHit++;
+      if (this._cacheComplete(c.value)
+        && Date.now() - c.at >= (this.cfg.enrichRefreshAfterSec ?? 40) * 1000)
+        this.prefetch(mint, 30);
+      return c.value;
+    }
     this.stats.filterCacheMiss++;
-    this.prefetch(mint);
+    this.prefetch(mint, 90);
     return null;
   }
   // Sesudah order live terkirim, saldo berubah sesudah konfirmasi:
@@ -729,8 +803,8 @@ export class LiveEngine {
       this.stream.delete(oldest); removed++;
     }
     for (const [mint, c] of this.enrichCache)
-      if (now - c.at > this.cfg.enrichCacheSec * 1000) this.enrichCache.delete(mint);
-    while (this.enrichCache.size > 500)
+      if (now - c.at > (c.ttlMs ?? this.cfg.enrichCacheSec * 1000)) this.enrichCache.delete(mint);
+    while (this.enrichCache.size > 1000)
       this.enrichCache.delete(this.enrichCache.keys().next().value);
     return { removed, stream: this.stream.size, enrichCache: this.enrichCache.size };
   }
@@ -769,6 +843,9 @@ export class LiveEngine {
       tpPct: this.cfg.tpPct, slPct: this.cfg.slPct,
       filters: { ...DEFAULT_FILTERS, ...this.cfg.filters },
       risk: this.risk.state(), stats: this.stats,
+      prefetch: { queued: this.prefetchQueue.length, inFlight: this.prefetchInFlight.size,
+        cacheSize: this.enrichCache.size,
+        pausedUntil: this.prefetchPausedUntil > now ? this.prefetchPausedUntil : null },
       filterCompare: this.filterCompare.state(),
       openPositions,
       closedTrades: this.closedTrades,

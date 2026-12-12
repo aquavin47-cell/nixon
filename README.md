@@ -15,11 +15,17 @@ menghapus file. Yang tersisa hanya versi tes ini.
 - **Bundle block-0 tidak ditolak**, hanya label pembanding
   (data terbalik: >10% supply +1,21% n=413 vs ≤10% −2,56% n=112).
 - **Filter RugCheck pra-hitung/cache, tidak memblokir entry**:
-  mint aktif band MC 30–300 SOL di-prefetch di latar (antrean +
-  konkurensi dibatasi), keputusan entry sinkron dari cache pada
+  mint dekat sinyal (umur teramati ≥30 dtk + aktivitas burst, band
+  MC 30–300 SOL; pending konfirmasi prioritas tertinggi) di-prefetch
+  di latar — antrean prioritas 300, konkurensi 6, timeout 4 dtk
+  (latensi RugCheck terukur 0,9–1,6 dtk), TTL cache lengkap 60 dtk
+  + refresh-ahead 40 dtk, belum terindeks 8 dtk, gagal 5 dtk,
+  jeda 15 dtk bila 429. Keputusan entry sinkron dari cache pada
   harga sinyal. Cache miss: paper jalan berlabel unverified,
-  live tetap fail-closed ditolak. Alasan: gap harga sinyal →
-  keputusan filter −2,68pp membuat jalur order negatif.
+  live tetap fail-closed ditolak (tidak dilonggarkan). Alasan:
+  gap harga sinyal → keputusan filter −2,68pp membuat jalur order
+  negatif; antrean FIFO semua buy membuat mint sinyal tenggelam
+  dan live ditolak `unverified_live_fail_closed`.
 - Paper size 0,1 SOL, biaya model 3% pulang-pergi, maks 3 posisi,
   maks 50 trade/hari, batas rugi harian 0,2 SOL, target profit
   harian +1 SOL, cooldown sesudah 5 rugi beruntun, kill switch.
@@ -48,3 +54,14 @@ di .env VPS: `DRY_RUN=false` DAN `LIVE_CONFIRM=SAYA_PAHAM_RISIKO_LIVE`
 DAN `SOLANA_PRIVATE_KEY=...` (jangan pernah lewat chat), lalu
 restart. Eksekusi PumpPortal trade-local/Jupiter ditandatangani
 lokal. Cache filter miss di live = ditolak (fail-closed).
+
+## Claim manual rent (terpisah, tidak otomatis)
+Sesudah sell, akun token kosong menyimpan rent ±0,002 SOL. Claim
+manual saja, transaksi closeAccount terpisah — tidak digabung sell:
+```
+node scripts/reclaim-rent.js          # dry-run: daftar akun kosong
+node scripts/reclaim-rent.js --yes    # kirim closeAccount
+node scripts/reclaim-rent.js --mint <CA> --yes   # satu mint saja
+```
+Hanya akun saldo 0 (Token + Token-2022); saldo >0 tidak disentuh.
+Key dibaca dari .env VPS, tidak pernah dilog.
