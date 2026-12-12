@@ -112,6 +112,11 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(eng.stats.candidates === 0, 'tier lain diabaikan');
   await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(eng.stats.orders === 1 && eng.positions.size === 1, 'order paper terbuka');
+  const openSt = eng.state();
+  ok(openSt.openPositions.length === 1 && openSt.openPositions[0].mint === mint
+    && Math.abs(openSt.openPositions[0].unrealizedNetPct + 3) < 0.01, 'posisi terbuka tampil + unrealized -biaya model');
+  ok(openSt.paperBalance.startSol === 0.5 && openSt.paperBalance.balanceSol === 0.5
+    && openSt.paperBalance.openExposureSol === 0.1, 'saldo paper mulai modal acuan 0,5, exposure terbuka 0,1');
   const pos = eng.positions.get(mint); pos.openedAt -= 34000;
   eng.onTrade({ mint, owner: 'x', side: 'buy', sol: 1, priceSol: 1.1e-7 });
   await new Promise(r => setTimeout(r, 10));
@@ -119,6 +124,12 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   const exit = logs.find(l => l.event === 'order_exit');
   ok(Math.abs(exit.netPct - 7) < 0.01, 'net +7% sesudah biaya 3%');
   ok(logs.every(l => l.mode === 'paper'), 'semua log paper');
+  const closeSt = eng.state();
+  ok(closeSt.openPositions.length === 0 && closeSt.closedTrades.length === 1
+    && Math.abs(closeSt.closedTrades[0].netPct - 7) < 0.01
+    && Math.abs(closeSt.closedTrades[0].pnlSol - 0.007) < 1e-9, 'trade close terakhir tercatat');
+  ok(Math.abs(closeSt.paperBalance.balanceSol - 0.507) < 1e-9
+    && Math.abs(closeSt.paperBalance.realizedPnlSol - 0.007) < 1e-9, 'saldo paper = 0,5 + PnL order tertutup');
 }
 
 {

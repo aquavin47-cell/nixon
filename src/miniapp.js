@@ -50,6 +50,10 @@ details h2{margin-top:10px}
 <div class="note" id="waiting" style="display:none"></div>
 <section class="grid" id="kpis"></section>
 <h2>Tier awal5</h2><section class="tiers" id="tiers"></section>
+<h2>Posisi &amp; trade terakhir (order paper)</h2><section class="card">
+<div class="k">Posisi terbuka</div><div id="openpos"></div>
+<div class="k" style="margin-top:14px">Trade close terakhir</div><div id="closedtrades"></div>
+<p class="s" id="balance-note"></p></section>
 <details><summary>Detail performa</summary><h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s*</th><th>Exp 20s*</th><th>PnL 20s*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
 <h2>Perbandingan trigger</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>Sinyal</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="triggercmp"></tbody></table></div>
 <p class="s" id="triggercmp-note"></p>
@@ -94,8 +98,10 @@ function render(){
  } else pw.style.display='none';
  const up=Math.max(0,(s.updatedAt-s.startedAt)/1000);
  const t0=s.tiers[0]||{},a0=(t0.paper||{}).exit33s||{},rk=(s.live||{}).risk||{};
+ const PB=(s.live||{}).paperBalance||{};
  document.getElementById('kpis').innerHTML=[
-  ['PnL paper 33s','<span class="'+cls(a0.totalPnlSol)+'">'+signed(a0.totalPnlSol,' SOL')+'</span>','n='+fmt(a0.n,0)+' · WR '+pct(a0.wr)],
+  ['Saldo paper',fmt(PB.balanceSol,4)+' SOL','modal acuan '+fmt(PB.startSol,2)+' · PnL order sesi ini '+signed(PB.realizedPnlSol,' SOL')],
+  ['PnL sinyal 33s','<span class="'+cls(a0.totalPnlSol)+'">'+signed(a0.totalPnlSol,' SOL')+'</span>','n='+fmt(a0.n,0)+' · WR '+pct(a0.wr)],
   ['Expectancy 33s','<span class="'+cls(a0.expectancyNetPct)+'">'+signed(a0.expectancyNetPct)+'</span>','sesudah biaya model'],
   ['Sinyal',fmt(total,0),(up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam')+' · '+fmt(t0.open,0)+' terbuka'],
   ['Risk hari ini','<span class="'+cls(rk.dailyPnlSol)+'">'+signed(rk.dailyPnlSol,' SOL')+'</span>',fmt(rk.tradesToday,0)+' trade order']
@@ -123,6 +129,14 @@ function render(){
   :'<tr><td colspan="9">Menunggu sinyal awal5 tertutup exit 33 dtk.</td></tr>';
  document.getElementById('bundlecmp-note').textContent='Bundle = persen supply dibeli dalam '+(BC.windowSec||1)+' detik pertama sesudah token dibuat (CreateEvent pump.fun teramati di stream), ala cek bundle trench.bot. Ambang shadow lolos ≤'+fmt(BC.maxBundlePct,0)+'% pilihan asisten dari distribusi sampel, bukan ambang resmi trench.bot; order utama tidak berubah. Terukur '+fmt(BC.measuredSignals,0)+' dari '+fmt(BC.totalSignals,0)+' sinyal ('+(BC.coverage==null?'—':pct(BC.coverage))+'); sinyal token yang create-nya tidak teramati masuk tidak terukur, bukan dianggap lolos. Dinilai exit '+(BC.exitSec||33)+' dtk sesudah biaya model. n kecil belum bukti.';
  document.getElementById('triggercmp-note').textContent='Momentum jendela 5 dtk ≤'+fmt(TC.maxMomentumPct,0)+'% kini syarat trigger utama (spike di atasnya ditolak sebelum sinyal, terhitung di kartu tier); buyer unik ≥'+fmt(TC.minUniqueBuyers,0)+' masih shadow pembanding. Dinilai exit '+(TC.exitSec||33)+' dtk sesudah biaya model. Kelompok tumpang tindih — bandingkan expectancy vs utama, bukan jumlahnya. n kecil belum bukti.';
+ const OP=(s.live||{}).openPositions||[],CT=(s.live||{}).closedTrades||[];
+ document.getElementById('openpos').innerHTML=OP.length?OP.map(p=>
+  '<div class="sig"><div><div class="mint">'+p.mint+'</div><div class="s">open '+new Date(p.openedAt).toLocaleTimeString('id-ID')+' · umur '+fmt(p.ageSec,0)+' dtk · exit ±'+fmt(p.exitInSec,0)+' dtk lagi · size '+fmt(p.sizeSol,2)+' SOL</div></div><span class="pill '+cls(p.unrealizedNetPct)+'">'+signed(p.unrealizedNetPct)+' · '+signed(p.unrealizedPnlSol,' SOL')+'</span></div>').join('')
+  :'<p class="s">Tidak ada posisi terbuka saat ini.</p>';
+ document.getElementById('closedtrades').innerHTML=CT.length?CT.slice(0,10).map(p=>
+  '<div class="sig"><div><div class="mint">'+p.mint+'</div><div class="s">close '+new Date(p.closedAt).toLocaleTimeString('id-ID')+' · hold '+fmt(p.holdSec,0)+' dtk · size '+fmt(p.sizeSol,2)+' SOL'+(p.reason==='time_last_known'?' · harga terakhir (stale)':'')+'</div></div><span class="pill '+cls(p.netPct)+'">'+signed(p.netPct)+' · '+signed(p.pnlSol,' SOL')+'</span></div>').join('')
+  :'<p class="s">Belum ada trade close sesi ini.</p>';
+ document.getElementById('balance-note').textContent='Saldo paper = modal acuan '+fmt(PB.startSol,2)+' SOL + PnL order tertutup sesi ini ('+fmt(PB.closedTrades,0)+' trade, sesudah biaya model), hanya order lolos filter + risk — bukan PnL semua sinyal dan bukan saldo wallet. Terbuka '+fmt(PB.openExposureSol,2)+' SOL, unrealized '+signed(PB.unrealizedPnlSol,' SOL')+', ekuitas perkiraan '+fmt(PB.equitySol,4)+' SOL. Reset tiap restart.';
  const L=s.live||{},R=L.readiness||{},RK=L.risk||{},ST=L.stats||{};
  document.getElementById('live').innerHTML=[
   ['Mode',R.live?'LIVE':'PAPER','DRY_RUN '+(R.dryRun?'aktif':'mati')+' · route '+(R.route||'—')],

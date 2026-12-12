@@ -114,7 +114,12 @@ Dashboard ramah investor berwarna cerah (latar krem terang, hero
 gradasi indigo-ungu-teal, kartu putih aksen warna bergilir, tabel
 header navy) di port 8788: tier awal5, sinyal live,
 WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33
-detik, perbandingan filter shadow, refresh 15 detik via
+detik, saldo paper order (modal acuan 0,5 SOL config
+`burst_live.paperStartBalanceSol` + PnL order tertutup sesi ini,
+hanya order lolos filter + risk — bukan PnL semua sinyal, bukan
+saldo wallet, reset tiap restart), daftar posisi terbuka (umur,
+sisa exit, unrealized sesudah biaya model) + 10 trade close
+terakhir, perbandingan filter shadow, refresh 15 detik via
 `/api/state`. Badge kuning PAPER TRADING — bukan live, bukan janji
 profit dan pengungkapan risiko tampil permanen; hasil paper bukan
 janji profit. Snapshot state ditulis berkala ke

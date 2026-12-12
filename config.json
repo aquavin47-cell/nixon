@@ -64,6 +64,7 @@
     "tpPct": null,
     "slPct": null,
     "roundTripCostPct": 3,
+    "paperStartBalanceSol": 0.5,
     "enrichTimeoutMs": 1500,
     "enrichCacheSec": 60,
     "filters": {

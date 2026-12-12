@@ -19,7 +19,10 @@ const state = {
   })),
   live: { readiness: { live: false, dryRun: true, route: 'pumpportal', walletConfigured: false },
     tier: 'awal5', sizeSol: 0.1, exitSec: 33,
-    risk: { dailyPnlSol: 0, tradesToday: 0, openPositions: 0, killSwitch: false },
+    risk: { dailyPnlSol: 0.007, tradesToday: 2, openPositions: 1, killSwitch: false },
+    paperBalance: { startSol: 0.5, realizedPnlSol: 0.007, balanceSol: 0.507, openExposureSol: 0.1, unrealizedPnlSol: -0.002, equitySol: 0.505, closedTrades: 1 },
+    openPositions: [{ mint: 'MintOpen111111111111111111111111111111111', tier: 'awal5', openedAt: Date.now() - 10000, sizeSol: 0.1, ageSec: 10, exitInSec: 23, unrealizedNetPct: -2, unrealizedPnlSol: -0.002 }],
+    closedTrades: [{ mint: 'MintClose11111111111111111111111111111111', tier: 'awal5', openedAt: Date.now() - 40000, closedAt: Date.now() - 7000, sizeSol: 0.1, holdSec: 33, reason: 'time', netPct: 7, pnlSol: 0.007 }],
     stats: { candidates: 1, filterPass: 1, filterReject: 0, unverified: 0, orders: 1, exits: 0, riskReject: 0, errors: 0 },
     filterCompare: { exitSec: 33, pending: 1, closed: 2, dropped: 0, buckets: [
       { key: 'lolos_filter', label: 'Lolos filter', n: 1, wr: 1, expectancyNetPct: 7, seNetPct: null, totalPnlSol: 0.007, stale: 0 },
@@ -59,6 +62,13 @@ assert.match(html, /order utama tidak berubah/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.match(html, /<details>/);
-assert.match(html, /PnL paper 33s/);
+assert.match(html, /PnL sinyal 33s/);
+assert.match(html, /Saldo paper/);
+assert.match(html, /Posisi &amp; trade terakhir \(order paper\)/);
+assert.match(html, /Posisi terbuka/);
+assert.match(html, /Trade close terakhir/);
+assert.match(html, /bukan PnL semua sinyal dan bukan saldo wallet/);
+assert.match(html, /openpos/);
+assert.match(html, /closedtrades/);
 assert.ok(html.length > 5000);
 console.log('miniapp PASS');

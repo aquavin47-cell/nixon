@@ -448,6 +448,9 @@ export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
       tier: 'awal5', sizeSol: 0.1, exitSec: 33, tpPct: null, slPct: null,
+      // Modal acuan saldo paper order (sama dengan acuan risk guard
+      // 0,5 SOL); hanya akuntansi tampilan, bukan syarat order.
+      paperStartBalanceSol: 0.5,
       roundTripCostPct: 3, enrichTimeoutMs: 1500, enrichCacheSec: 60,
       filters: {}, risk: {}, execution: {}, ...cfg,
     };
@@ -458,6 +461,8 @@ export class LiveEngine {
       () => killSwitchActive(env, killFile));
     this.stream = new Map(); // mint -> {cumVolumeSol, buyers:Map, lastPriceSol, lastAt}
     this.positions = new Map();
+    this.closedTrades = []; // maks 20 trade order terakhir sesi ini
+    this.realizedPnlSol = 0; // PnL order tertutup sesi ini (bukan harian)
     this.enrichCache = new Map();
     this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0 };
     this.recent = [];
@@ -587,6 +592,14 @@ export class LiveEngine {
     } catch (e) { this._err('sell', pos.mint, e); }
     this.risk.recordClose(pos.mint, pnlSol, now);
     this.stats.exits++;
+    this.realizedPnlSol += pnlSol;
+    this.closedTrades.unshift({ mint: pos.mint, tier: pos.tier,
+      openedAt: pos.openedAt, closedAt: now, sizeSol: pos.sizeSol,
+      entryPriceSol: pos.entryPriceSol, exitPriceSol: priceSol,
+      holdSec: +((now - pos.openedAt) / 1000).toFixed(1), reason,
+      grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
+      pnlSol: +pnlSol.toFixed(6) });
+    this.closedTrades.length = Math.min(this.closedTrades.length, 20);
     this._rec('order_exit', { mint: pos.mint, tier: pos.tier, reason,
       holdSec: +((now - pos.openedAt) / 1000).toFixed(1),
       grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
@@ -620,7 +633,21 @@ export class LiveEngine {
       }
     }
   }
-  state() {
+  state(now = Date.now()) {
+    const openPositions = [...this.positions.values()].map(p => {
+      const lastPriceSol = this.stream.get(p.mint)?.lastPriceSol || p.entryPriceSol;
+      const grossPct = (lastPriceSol / p.entryPriceSol - 1) * 100;
+      const netPct = grossPct - this.cfg.roundTripCostPct;
+      return { mint: p.mint, tier: p.tier, openedAt: p.openedAt,
+        sizeSol: p.sizeSol, entryPriceSol: p.entryPriceSol, lastPriceSol,
+        ageSec: +Math.max(0, (now - p.openedAt) / 1000).toFixed(1),
+        exitInSec: +Math.max(0, this.cfg.exitSec - (now - p.openedAt) / 1000).toFixed(1),
+        unrealizedNetPct: +netPct.toFixed(3),
+        unrealizedPnlSol: +(p.sizeSol * netPct / 100).toFixed(6) };
+    });
+    const openExposureSol = openPositions.reduce((a, p) => a + p.sizeSol, 0);
+    const unrealizedPnlSol = openPositions.reduce((a, p) => a + p.unrealizedPnlSol, 0);
+    const startSol = this.cfg.paperStartBalanceSol ?? 0.5;
     return {
       readiness: this.executor.readiness(),
       tier: this.cfg.tier, sizeSol: this.cfg.sizeSol, exitSec: this.cfg.exitSec,
@@ -628,7 +655,18 @@ export class LiveEngine {
       filters: { ...DEFAULT_FILTERS, ...this.cfg.filters },
       risk: this.risk.state(), stats: this.stats,
       filterCompare: this.filterCompare.state(),
-      openPositions: [...this.positions.values()].map(p => ({ mint: p.mint, tier: p.tier, openedAt: p.openedAt, sizeSol: p.sizeSol })),
+      openPositions,
+      closedTrades: this.closedTrades,
+      // Saldo paper ORDER (lolos filter + risk, maks posisi/harian):
+      // modal acuan + PnL tertutup sesi ini. Bukan PnL semua sinyal
+      // paper dan bukan saldo wallet. Reset tiap restart.
+      paperBalance: { startSol,
+        realizedPnlSol: +this.realizedPnlSol.toFixed(6),
+        balanceSol: +(startSol + this.realizedPnlSol).toFixed(6),
+        openExposureSol: +openExposureSol.toFixed(6),
+        unrealizedPnlSol: +unrealizedPnlSol.toFixed(6),
+        equitySol: +(startSol + this.realizedPnlSol + unrealizedPnlSol).toFixed(6),
+        closedTrades: this.stats.exits },
       recent: this.recent,
     };
   }
