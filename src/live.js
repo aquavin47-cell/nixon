@@ -515,6 +515,12 @@ export class LiveEngine {
       // >=40dtk diperbarui di latar sambil tetap dilayani.
       enrichIncompleteCacheSec: 8, enrichFailCacheSec: 5,
       enrichRefreshAfterSec: 40, prefetchRateLimitPauseSec: 15,
+      // Sell live WAJIB terkirim (bug 2026-12-13: order_exit
+      // order:null 4/5, posisi tertinggal di wallet). Retry dengan
+      // backoff; catatan posisi TIDAK ditutup sebelum ada signature
+      // sell. Semua retry gagal -> posisi tetap terbuka berlabel
+      // exitPending dan sweep mencoba lagi berkala.
+      sellRetryAttempts: 5, sellRetryDelayMs: 1000, sellRetrySweepDelayMs: 5000,
       // Modal acuan saldo paper order (sama dengan acuan risk guard
       // 0,5 SOL); hanya akuntansi tampilan, bukan syarat order.
       paperStartBalanceSol: 0.5,
@@ -533,7 +539,7 @@ export class LiveEngine {
     this.enrichCache = new Map();
     this.prefetchInFlight = new Set(); this.prefetchQueue = []; // {mint,priority,at}
     this.prefetchPausedUntil = 0; this._enrichInFlight = new Map();
-    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0 };
+    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0 };
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
@@ -580,7 +586,10 @@ export class LiveEngine {
       if (this.cfg.tpPct != null && gross >= this.cfg.tpPct) reason = 'tp';
       else if (this.cfg.slPct != null && gross <= this.cfg.slPct) reason = 'sl';
       else if (now - pos.openedAt >= this.cfg.exitSec * 1000) reason = 'time';
-      if (reason) this._close(pos, trade.priceSol, reason, now).catch(e => this._err('exit', pos.mint, e));
+      // Posisi exitPending (sell live gagal): coba lagi hanya sesudah
+      // jadwal retry, bukan tiap trade.
+      if (pos.exitPending && now < (pos.nextSellRetryAt || 0)) reason = null;
+      if (reason) this._close(pos, trade.priceSol, pos.exitReason || reason, now).catch(e => this._err('exit', pos.mint, e));
     }
   }
   _streamStats(mint, mcSol) {
@@ -756,39 +765,84 @@ export class LiveEngine {
     return this._rec('order_open', { ...base, entryMcSol: pos.entryMcSol,
       sizeSol: this.cfg.sizeSol, order, dryRunPreview: preview });
   }
+  // Exit: sell WAJIB terkirim sebelum catatan ditutup. Dulu posisi
+  // dihapus dulu dan error sell ditelan, sehingga order_exit tercatat
+  // order:null padahal token masih di wallet (bug live 2026-12-13,
+  // 4/5 exit). Sekarang: retry backoff; live tanpa signature = gagal;
+  // semua retry gagal -> posisi TETAP terbuka (exitPending), tidak ada
+  // order_exit/recordClose/PnL, sweep mencoba lagi berkala.
   async _close(pos, priceSol, reason, now = Date.now()) {
-    if (!this.positions.has(pos.mint)) return;
-    this.positions.delete(pos.mint);
-    const grossPct = (priceSol / pos.entryPriceSol - 1) * 100;
-    const netPct = grossPct - this.cfg.roundTripCostPct;
-    const pnlSol = pos.sizeSol * netPct / 100;
-    let order = null;
+    if (!this.positions.has(pos.mint) || pos.closing) return null;
+    pos.closing = true;
+    pos.exitReason = pos.exitReason || reason;
     try {
-      order = await this.executor.execute('sell', pos.mint, {
-        amountSol: null,
-        tokenAmountRaw: (pos.sizeSol / pos.entryPriceSol) * 1e6,
-      });
-    } catch (e) { this._err('sell', pos.mint, e); }
-    this.risk.recordClose(pos.mint, pnlSol, now);
-    this.stats.exits++;
-    this._scheduleBalanceRefresh();
-    this.realizedPnlSol += pnlSol;
-    this.closedTrades.unshift({ mint: pos.mint, tier: pos.tier,
-      openedAt: pos.openedAt, closedAt: now, sizeSol: pos.sizeSol,
-      entryPriceSol: pos.entryPriceSol, exitPriceSol: priceSol,
-      entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
-      exitMcSol: mcSolFromPrice(priceSol),
-      holdSec: +((now - pos.openedAt) / 1000).toFixed(1), reason,
-      grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
-      pnlSol: +pnlSol.toFixed(6) });
-    this.closedTrades.length = Math.min(this.closedTrades.length, 20);
-    this._rec('order_exit', { mint: pos.mint, tier: pos.tier, reason,
-      entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
-      exitMcSol: mcSolFromPrice(priceSol),
-      holdSec: +((now - pos.openedAt) / 1000).toFixed(1),
-      grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
-      pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
-      pnlModel: 'stream_price_cost_model_not_actual_fill' });
+      const isLive = this.executor.mode.live;
+      const attempts = isLive ? Math.max(1, this.cfg.sellRetryAttempts ?? 5) : 1;
+      let order = null, lastErr = null;
+      for (let i = 0; i < attempts; i++) {
+        try {
+          order = await this.executor.execute('sell', pos.mint, {
+            amountSol: null,
+            tokenAmountRaw: (pos.sizeSol / pos.entryPriceSol) * 1e6,
+          });
+          if (isLive && !order?.signature)
+            throw new Error('sell live terkirim tanpa signature');
+          break;
+        } catch (e) {
+          order = null; lastErr = e;
+          pos.sellAttempts = (pos.sellAttempts || 0) + 1;
+          pos.lastSellError = String(e.message || e).slice(0, 300);
+          this.stats.sellFailures++;
+          if (i + 1 < attempts) this.stats.sellRetries++;
+          this._rec('sell_retry_failed', { mint: pos.mint, tier: pos.tier,
+            reason: pos.exitReason, attempt: i + 1, attempts,
+            sellAttemptsTotal: pos.sellAttempts, error: pos.lastSellError });
+          if (i + 1 < attempts) {
+            const delay = Math.min((this.cfg.sellRetryDelayMs ?? 1000) * 2 ** i, 8000);
+            if (delay > 0) await new Promise(r => setTimeout(r, delay));
+          }
+        }
+      }
+      if (!order) {
+        pos.exitPending = true;
+        pos.nextSellRetryAt = Date.now() + (this.cfg.sellRetrySweepDelayMs ?? 5000);
+        this._err('sell', pos.mint, lastErr || new Error('sell gagal tanpa error'));
+        this._rec('sell_failed_position_kept_open', { mint: pos.mint, tier: pos.tier,
+          reason: pos.exitReason, sellAttempts: pos.sellAttempts,
+          error: pos.lastSellError, nextSellRetryAt: pos.nextSellRetryAt });
+        return null;
+      }
+      // Signature sell ada (atau paper simulasi): baru tutup catatan.
+      this.positions.delete(pos.mint);
+      const closedAt = Date.now();
+      const grossPct = (priceSol / pos.entryPriceSol - 1) * 100;
+      const netPct = grossPct - this.cfg.roundTripCostPct;
+      const pnlSol = pos.sizeSol * netPct / 100;
+      this.risk.recordClose(pos.mint, pnlSol, closedAt);
+      this.stats.exits++;
+      this._scheduleBalanceRefresh();
+      this.realizedPnlSol += pnlSol;
+      this.closedTrades.unshift({ mint: pos.mint, tier: pos.tier,
+        openedAt: pos.openedAt, closedAt, sizeSol: pos.sizeSol,
+        entryPriceSol: pos.entryPriceSol, exitPriceSol: priceSol,
+        entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
+        exitMcSol: mcSolFromPrice(priceSol),
+        holdSec: +((closedAt - pos.openedAt) / 1000).toFixed(1), reason: pos.exitReason,
+        sellAttempts: pos.sellAttempts || 0,
+        grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
+        pnlSol: +pnlSol.toFixed(6) });
+      this.closedTrades.length = Math.min(this.closedTrades.length, 20);
+      return this._rec('order_exit', { mint: pos.mint, tier: pos.tier, reason: pos.exitReason,
+        entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
+        exitMcSol: mcSolFromPrice(priceSol),
+        holdSec: +((closedAt - pos.openedAt) / 1000).toFixed(1),
+        grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
+        pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
+        sellAttempts: pos.sellAttempts || 0,
+        pnlModel: 'stream_price_cost_model_not_actual_fill' });
+    } finally {
+      if (this.positions.has(pos.mint)) pos.closing = false;
+    }
   }
   // Buang state mint selesai/sepi + cache kedaluwarsa (hemat RAM).
   // Posisi terbuka tidak pernah dibuang.
@@ -811,7 +865,15 @@ export class LiveEngine {
   sweep(now = Date.now()) {
     this.filterCompare.sweep(now);
     for (const pos of [...this.positions.values()]) {
-      if (now - pos.openedAt >= (this.cfg.exitSec + 10) * 1000) {
+      // Sell live gagal semua retry: posisi tetap terbuka, sweep
+      // mencoba lagi sesudah jadwal retry (harga stream terakhir).
+      if (pos.exitPending) {
+        if (now >= (pos.nextSellRetryAt || 0)) {
+          const price = this.stream.get(pos.mint)?.lastPriceSol || pos.entryPriceSol;
+          this._close(pos, price, pos.exitReason || 'time_last_known', now)
+            .catch(e => this._err('exit', pos.mint, e));
+        }
+      } else if (now - pos.openedAt >= (this.cfg.exitSec + 10) * 1000) {
         const price = this.stream.get(pos.mint)?.lastPriceSol || pos.entryPriceSol;
         this._close(pos, price, 'time_last_known', now).catch(e => this._err('exit', pos.mint, e));
       }
@@ -826,6 +888,8 @@ export class LiveEngine {
         sizeSol: p.sizeSol, entryPriceSol: p.entryPriceSol, lastPriceSol,
         entryMcSol: p.entryMcSol ?? mcSolFromPrice(p.entryPriceSol),
         currentMcSol: mcSolFromPrice(lastPriceSol),
+        exitPending: !!p.exitPending, sellAttempts: p.sellAttempts || 0,
+        lastSellError: p.lastSellError || null,
         ageSec: +Math.max(0, (now - p.openedAt) / 1000).toFixed(1),
         exitInSec: +Math.max(0, this.cfg.exitSec - (now - p.openedAt) / 1000).toFixed(1),
         unrealizedNetPct: +netPct.toFixed(3),

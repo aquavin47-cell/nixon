@@ -54,6 +54,11 @@ di .env VPS: `DRY_RUN=false` DAN `LIVE_CONFIRM=SAYA_PAHAM_RISIKO_LIVE`
 DAN `SOLANA_PRIVATE_KEY=...` (jangan pernah lewat chat), lalu
 restart. Eksekusi PumpPortal trade-local/Jupiter ditandatangani
 lokal. Cache filter miss di live = ditolak (fail-closed).
+Exit live: sell wajib terkirim — retry backoff
+(`sellRetryAttempts`/`sellRetryDelayMs`), dan catatan posisi tidak
+ditutup sebelum ada signature sell. Semua retry gagal = posisi tetap
+terbuka berlabel exitPending (log `sell_failed_position_kept_open`),
+sweep mencoba lagi berkala; tidak ada lagi `order_exit` order:null.
 
 ## Claim manual rent (terpisah, tidak otomatis)
 Sesudah sell, akun token kosong menyimpan rent ±0,002 SOL. Claim

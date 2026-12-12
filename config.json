@@ -99,7 +99,10 @@
     "enrichIncompleteCacheSec": 8,
     "enrichFailCacheSec": 5,
     "enrichRefreshAfterSec": 40,
-    "prefetchRateLimitPauseSec": 15
+    "prefetchRateLimitPauseSec": 15,
+    "sellRetryAttempts": 5,
+    "sellRetryDelayMs": 1000,
+    "sellRetrySweepDelayMs": 5000
   },
   "burst_continuation": {
     "continuationSec": 3,

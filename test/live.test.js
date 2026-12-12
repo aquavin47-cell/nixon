@@ -340,3 +340,84 @@ console.log(`live.test balance PASS ${n} check`);
   clearInterval(eng._balanceTimer);
 }
 console.log(`live.test prefetch PASS ${n} check`);
+
+// Bug live 2026-12-13: order_exit order:null, sell tidak terkirim,
+// posisi tertinggal wallet. Sell wajib retry; catatan tidak ditutup
+// sebelum ada signature sell.
+{
+  const mkLive = (logs, cfg = {}) => {
+    const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+      SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
+      SOLANA_RPC_URL: 'https://rpc.example' };
+    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+      sellRetryAttempts: 5, sellRetryDelayMs: 0, sellRetrySweepDelayMs: 5000, ...cfg },
+      env: liveEnv, log: r => logs.push(r), enrichmentEnabled: false,
+      fetchFn: async () => ({ ok: true, json: async () => ({ result: { value: 500000000 } }) }) });
+    clearInterval(eng._balanceTimer);
+    return eng;
+  };
+  const addPos = (eng, mint) => {
+    const pos = { mint, tier: 'awal5', openedAt: Date.now() - 21000,
+      entryPriceSol: 1e-7, entryMcSol: 100, sizeSol: 0.1,
+      order: { simulated: false, action: 'buy', mint, signature: 'buySig' } };
+    eng.positions.set(mint, pos); eng.risk.recordOpen(mint, 0.1);
+    eng.stream.set(mint, { cumVolumeSol: 0, buyers: new Map(),
+      lastPriceSol: 1.1e-7, lastAt: Date.now() });
+    return pos;
+  };
+  // Gagal 2x lalu berhasil: retry sampai signature, baru tutup
+  {
+    const logs = []; const eng = mkLive(logs);
+    let calls = 0;
+    eng.executor.execute = async (action, mint) => {
+      calls++;
+      if (calls <= 2) throw new Error('pumpportal http 400: no balance');
+      return { simulated: false, route: 'pumpportal', action, mint, signature: 'sellSig111' };
+    };
+    const pos = addPos(eng, 'MintSellRetry1111111111111111111111111');
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(calls === 3 && rec.event === 'order_exit' && rec.order.signature === 'sellSig111',
+      'sell retry sampai signature terkirim');
+    ok(!eng.positions.has(pos.mint) && eng.stats.exits === 1
+      && eng.stats.sellFailures === 2 && rec.sellAttempts === 2,
+      'catatan ditutup sesudah signature, kegagalan terhitung');
+    ok(logs.filter(l => l.event === 'sell_retry_failed').length === 2,
+      'tiap kegagalan sell tercatat sell_retry_failed');
+  }
+  // Gagal semua retry: posisi TETAP terbuka, tanpa order_exit/PnL
+  {
+    const logs = []; const eng = mkLive(logs, { sellRetryAttempts: 3 });
+    eng.executor.execute = async () => { throw new Error('rpc send: blockhash expired'); };
+    const pos = addPos(eng, 'MintSellGagal111111111111111111111111');
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(rec === null && eng.positions.has(pos.mint) && pos.exitPending === true,
+      'sell gagal total: posisi tetap terbuka exitPending');
+    ok(!logs.some(l => l.event === 'order_exit') && eng.stats.exits === 0
+      && eng.realizedPnlSol === 0 && eng.closedTrades.length === 0,
+      'tanpa order_exit/PnL sebelum sell terkirim (bukan order:null)');
+    ok(logs.some(l => l.event === 'sell_failed_position_kept_open')
+      && eng.state().openPositions[0].exitPending === true
+      && eng.state().openPositions[0].sellAttempts === 3,
+      'kegagalan sell terlihat di log + state Mini App');
+    // Sweep mencoba lagi sesudah jadwal; kali ini berhasil -> tutup
+    eng.executor.execute = async (action, mint) =>
+      ({ simulated: false, route: 'pumpportal', action, mint, signature: 'sellSig222' });
+    pos.nextSellRetryAt = Date.now() - 1;
+    eng.sweep();
+    await new Promise(r => setTimeout(r, 10));
+    const exit = logs.find(l => l.event === 'order_exit');
+    ok(!eng.positions.has(pos.mint) && exit.order.signature === 'sellSig222'
+      && eng.stats.exits === 1, 'sweep retry sell berhasil lalu posisi ditutup');
+  }
+  // Sell "berhasil" tanpa signature di live = gagal, tidak ditutup
+  {
+    const logs = []; const eng = mkLive(logs, { sellRetryAttempts: 2 });
+    eng.executor.execute = async (action, mint) =>
+      ({ simulated: false, route: 'pumpportal', action, mint, signature: null });
+    const pos = addPos(eng, 'MintSellNoSig111111111111111111111111');
+    await eng._close(pos, 1.1e-7, 'time');
+    ok(eng.positions.has(pos.mint) && !logs.some(l => l.event === 'order_exit'),
+      'sell live tanpa signature tidak menutup catatan');
+  }
+}
+console.log(`live.test sell-retry PASS ${n} check`);
