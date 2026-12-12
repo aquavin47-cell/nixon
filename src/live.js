@@ -42,7 +42,9 @@ export function parseSecretKey(raw) {
 }
 
 export function walletFromEnv(env = process.env) {
-  const parsed = parseSecretKey(env.SOLANA_PRIVATE_KEY);
+  // BOT_WALLET_PRIVATE_KEY = nama lama di .env VPS user; terima
+  // sebagai fallback supaya live tidak diam-diam paper.
+  const parsed = parseSecretKey(env.SOLANA_PRIVATE_KEY || env.BOT_WALLET_PRIVATE_KEY);
   if (!parsed) return null;
   // PKCS8 DER prefix untuk Ed25519 seed.
   const der = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), parsed.seed]);
@@ -164,14 +166,16 @@ export function evaluateFilters(enrich, stream = {}, cfg = {}) {
     if (!enrich.totalHolders) unverified.push('holders_belum_terindeks');
     else if (!holdersIndexed) unverified.push(`holders_rendah_${enrich.totalHolders}<${f.minHolders}_belum_terindeks`);
     if (holdersIndexed && enrich.top10Pct > f.maxTop10Pct) reasons.push(`top10_${enrich.top10Pct}%>${f.maxTop10Pct}%`);
-    if (holdersIndexed && enrich.largestPct != null && enrich.largestPct > f.maxLargestPct) reasons.push(`largest_${enrich.largestPct}%>${f.maxLargestPct}%`);
+    if (holdersIndexed && enrich.largestPct == null) unverified.push('largest_belum_terindeks');
+    else if (holdersIndexed && enrich.largestPct > f.maxLargestPct) reasons.push(`largest_${enrich.largestPct}%>${f.maxLargestPct}%`);
     if (!holdersIndexed) unverified.push('top10_belum_terindeks');
     if (enrich.devPct == null) unverified.push('dev_pct');
     else if (enrich.devPct > f.maxDevPct) reasons.push(`dev_${enrich.devPct}%>${f.maxDevPct}%`);
     if (enrich.insiderPct > f.maxInsiderPct) reasons.push(`insider_${enrich.insiderPct}%>${f.maxInsiderPct}%`);
     if (f.requireAuthoritiesRenounced && (enrich.mintAuthority || enrich.freezeAuthority))
       reasons.push('mint/freeze_authority_aktif');
-    if (enrich.scoreNormalised != null && enrich.scoreNormalised > f.maxScoreNormalised)
+    if (enrich.scoreNormalised == null) unverified.push('score_belum_terindeks');
+    else if (enrich.scoreNormalised > f.maxScoreNormalised)
       reasons.push(`score_${enrich.scoreNormalised}>${f.maxScoreNormalised}`);
   }
   if (stream.top3BuyerShare == null) unverified.push('bundler_proxy');
@@ -219,6 +223,11 @@ export class RiskGuard {
     this._rollDay(now);
     this.open.set(mint, { sizeSol, at: now }); this.tradesToday++;
   }
+  // Batalkan reservasi slot (buy gagal sebelum posisi terbuka):
+  // slot + hitungan harian dikembalikan, PnL tidak disentuh.
+  cancelOpen(mint) {
+    if (this.open.delete(mint)) this.tradesToday = Math.max(0, this.tradesToday - 1);
+  }
   recordClose(mint, pnlSol, now = Date.now()) {
     this._rollDay(now);
     this.open.delete(mint); this.dailyPnlSol += pnlSol;
@@ -248,9 +257,14 @@ export function killSwitchActive(env, killFile) {
 export class Executor {
   constructor({ env = process.env, cfg = {}, fetchFn = fetch, rpcUrl = null } = {}) {
     this.env = env; this.fetchFn = fetchFn;
-    this.cfg = { route: 'pumpportal', slippagePct: 15, priorityFeeSol: 0.0005, ...cfg };
+    this.cfg = { route: 'pumpportal', slippagePct: 15, priorityFeeSol: 0.0005,
+      // Konfirmasi on-chain sesudah send: signature terkirim belum
+      // berarti sukses (slippage/blockhash bisa gagal sesudahnya).
+      confirmTimeoutMs: 20000, confirmPollMs: 700, ...cfg };
     this.mode = liveMode(env);
-    this.rpcUrl = rpcUrl || env.SOLANA_RPC_URL
+    // SOLANA_RPC_URLS (jamak, nama lama .env user): ambil yang pertama.
+    const rpcList = String(env.SOLANA_RPC_URLS || '').split(/[,\s]+/).filter(Boolean);
+    this.rpcUrl = rpcUrl || env.SOLANA_RPC_URL || rpcList[0]
       || (env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}` : 'https://api.mainnet-beta.solana.com');
     this._wallet = undefined;
     // Saldo wallet on-chain (hanya mode LIVE): cache hasil getBalance
@@ -313,17 +327,104 @@ export class Executor {
     if (!this.walletBalance.at || Date.now() - this.walletBalance.at > maxAgeMs)
       this.refreshWalletBalance().catch(() => {});
   }
-  async _sendSigned(txBytes) {
-    const signed = signSerializedTx(txBytes, this.wallet());
+  async _rpc(method, params, timeoutMs = 10000) {
     const r = await this.fetchFn(this.rpcUrl, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'sendTransaction',
-        params: [signed.toString('base64'), { encoding: 'base64', skipPreflight: false, maxRetries: 3 }] }),
-      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const j = await r.json();
-    if (j.error) throw new Error(`rpc send: ${j.error.message || JSON.stringify(j.error)}`);
-    return j.result; // signature
+    if (j.error) throw new Error(`rpc ${method}: ${j.error.message || JSON.stringify(j.error)}`);
+    return j.result;
+  }
+  // Tunggu status signature: confirmed/finalized = sukses, err =
+  // gagal definitif di chain, timeout = belum diketahui (jangan
+  // kirim ulang membabi buta: tx pertama bisa saja mendarat).
+  async confirmSignature(signature, { timeoutMs = null, pollMs = null } = {}) {
+    const deadline = Date.now() + (timeoutMs ?? this.cfg.confirmTimeoutMs ?? 20000);
+    const poll = pollMs ?? this.cfg.confirmPollMs ?? 700;
+    let lastError = null;
+    for (;;) {
+      try {
+        const res = await this._rpc('getSignatureStatuses',
+          [[signature], { searchTransactionHistory: true }], 10000);
+        const st = res?.value?.[0];
+        if (st?.err) return { status: 'failed', err: st.err, slot: st.slot ?? null };
+        if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized'))
+          return { status: 'confirmed', confirmationStatus: st.confirmationStatus, slot: st.slot ?? null };
+      } catch (e) { lastError = String(e.message || e).slice(0, 200); }
+      if (Date.now() >= deadline) return { status: 'timeout', lastError };
+      await new Promise(r => setTimeout(r, Math.min(poll, Math.max(0, deadline - Date.now()))));
+    }
+  }
+  // Delta SOL wallet dari tx terkonfirmasi (meta pre/post balance
+  // fee payer = wallet kita): PnL nyata termasuk fee/rent, bukan
+  // model harga stream. null bila tidak terbaca.
+  async txSolDelta(signature) {
+    const pub = this.wallet()?.publicKey;
+    if (!pub || !signature) return null;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const tx = await this._rpc('getTransaction',
+          [signature, { encoding: 'json', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }], 10000);
+        const keys = tx?.transaction?.message?.accountKeys || [];
+        const idx = keys.findIndex(k => (typeof k === 'string' ? k : k.pubkey) === pub);
+        const pre = tx?.meta?.preBalances?.[idx], post = tx?.meta?.postBalances?.[idx];
+        if (idx >= 0 && typeof pre === 'number' && typeof post === 'number')
+          return +((post - pre) / 1e9).toFixed(9);
+      } catch { /* coba lagi */ }
+      if (i < 2) await new Promise(r => setTimeout(r, 500));
+    }
+    return null;
+  }
+  // Saldo token raw sebenarnya di wallet (untuk sell Jupiter: jumlah
+  // estimasi dari harga entry bisa salah desimal/jumlah diterima).
+  async tokenBalanceRaw(mint) {
+    const res = await this._rpc('getTokenAccountsByOwner',
+      [this.wallet().publicKey, { mint }, { encoding: 'jsonParsed' }], 10000);
+    let total = 0n;
+    for (const a of res?.value || []) {
+      const amt = a?.account?.data?.parsed?.info?.tokenAmount?.amount;
+      if (amt != null) total += BigInt(amt);
+    }
+    return total;
+  }
+  async _sendSigned(txBytes) {
+    const signed = signSerializedTx(txBytes, this.wallet());
+    // Signature diketahui lokal SEBELUM kirim (signature pertama tx):
+    // bila respons RPC hilang/timeout, status tetap bisa dicek dan
+    // tx tidak dikirim ulang membabi buta (anti dobel buy/sell).
+    const sigCount = readCompactU16(signed, 0);
+    const signature = base58(signed.subarray(sigCount.next, sigCount.next + 64));
+    let j;
+    try {
+      const r = await this.fetchFn(this.rpcUrl, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'sendTransaction',
+          params: [signed.toString('base64'), { encoding: 'base64', skipPreflight: false, maxRetries: 3 }] }),
+        signal: AbortSignal.timeout(15000),
+      });
+      j = await r.json();
+    } catch (e) {
+      // Respons hilang: tx mungkin mendarat. Cek status signature
+      // lokal; hanya timeout yang diteruskan sebagai belum diketahui.
+      const conf = await this.confirmSignature(signature);
+      if (conf.status === 'confirmed') return { signature, confirmation: 'confirmed' };
+      if (conf.status === 'failed') {
+        const err = new Error(`tx gagal on-chain: ${JSON.stringify(conf.err)}`);
+        err.signature = signature; err.txFailed = true; throw err;
+      }
+      return { signature, confirmation: 'timeout', sendError: String(e.message || e).slice(0, 200) };
+    }
+    if (j.error) {
+      // Error RPC bisa berarti preflight gagal (tidak mendarat) atau
+      // tx sudah diproses. Verifikasi singkat sebelum menyimpulkan.
+      const conf = await this.confirmSignature(signature, { timeoutMs: 3000 });
+      if (conf.status === 'confirmed') return { signature, confirmation: 'confirmed' };
+      const err = new Error(`rpc send: ${j.error.message || JSON.stringify(j.error)}`);
+      err.signature = signature; throw err;
+    }
+    return { signature: j.result || signature, confirmation: null };
   }
   async _pumpportal(action, mint, amount, denominatedInSol) {
     const r = await this.fetchFn('https://pumpportal.fun/api/trade-local', {
@@ -342,7 +443,14 @@ export class Executor {
     const SOL = 'So11111111111111111111111111111111111111112';
     const inputMint = action === 'buy' ? SOL : mint;
     const outputMint = action === 'buy' ? mint : SOL;
-    const amt = action === 'buy' ? Math.round(amountSol * 1e9) : Math.round(tokenAmountRaw);
+    let amt;
+    if (action === 'buy') amt = Math.round(amountSol * 1e9);
+    else {
+      // Sell jumlah saldo sebenarnya, bukan estimasi harga entry.
+      const bal = await this.tokenBalanceRaw(mint).catch(() => null);
+      amt = bal != null && bal > 0n ? Number(bal) : Math.round(tokenAmountRaw);
+      if (!(amt > 0)) throw new Error('sell jupiter: saldo token 0/tidak terbaca');
+    }
     const q = await this.fetchFn(`https://lite-api.jup.ag/swap/v1/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amt}&slippageBps=${Math.round(this.cfg.slippagePct * 100)}`,
       { signal: AbortSignal.timeout(15000) });
     if (!q.ok) throw new Error(`jupiter quote http ${q.status}`);
@@ -361,11 +469,29 @@ export class Executor {
     if (!this.mode.live)
       return { simulated: true, dryRun: this.mode.dryRun, route: this.cfg.route, action, mint, amountSol };
     if (!this.wallet()) throw new Error('live tapi SOLANA_PRIVATE_KEY tidak ada/tidak valid di env');
-    const signature = this.cfg.route === 'jupiter'
+    const sent = this.cfg.route === 'jupiter'
       ? await this._jupiter(action, mint, amountSol, tokenAmountRaw)
       : await this._pumpportal(action, mint,
           action === 'buy' ? amountSol : '100%', action === 'buy');
-    return { simulated: false, route: this.cfg.route, action, mint, amountSol, signature };
+    const signature = sent?.signature || null;
+    if (!signature) throw new Error(`${action} live terkirim tanpa signature`);
+    // Konfirmasi on-chain: tx gagal (slippage/blockhash) = error,
+    // bukan posisi/order sukses. Timeout diteruskan berlabel supaya
+    // pemanggil tidak mengirim ulang (tx bisa mendarat belakangan).
+    let confirmation = sent.confirmation || null;
+    if (!confirmation) {
+      const conf = await this.confirmSignature(signature);
+      if (conf.status === 'failed') {
+        const err = new Error(`tx ${action} gagal on-chain: ${JSON.stringify(conf.err)}`);
+        err.signature = signature; err.txFailed = true; throw err;
+      }
+      confirmation = conf.status;
+    }
+    const solDelta = confirmation === 'confirmed'
+      ? await this.txSolDelta(signature).catch(() => null) : null;
+    return { simulated: false, route: this.cfg.route, action, mint, amountSol,
+      signature, confirmation, solDelta,
+      ...(sent.sendError ? { sendError: sent.sendError } : {}) };
   }
 }
 
@@ -521,6 +647,10 @@ export class LiveEngine {
       // sell. Semua retry gagal -> posisi tetap terbuka berlabel
       // exitPending dan sweep mencoba lagi berkala.
       sellRetryAttempts: 5, sellRetryDelayMs: 1000, sellRetrySweepDelayMs: 5000,
+      // Persistensi posisi LIVE + risk harian ke disk: restart tidak
+      // lagi menghilangkan posisi terbuka (token tertinggal tanpa
+      // exit) dan tidak mereset cap harian. Paper tidak dipersist.
+      stateFile: null, pendingSellMaxWaitSec: 90,
       // Modal acuan saldo paper order (sama dengan acuan risk guard
       // 0,5 SOL); hanya akuntansi tampilan, bukan syarat order.
       paperStartBalanceSol: 0.5,
@@ -556,6 +686,85 @@ export class LiveEngine {
       maxPending: this.cfg.filterCompareMaxPending ?? 500,
     }, rec => this.log({ event: 'filter_compare_exit',
       at: Date.now(), mode: 'paper_shadow', tier: this.cfg.tier, ...rec }));
+    this._restoreLiveState();
+  }
+  // ---- Persistensi posisi live (restart aman) ----
+  _persistLiveState() {
+    if (!this.executor.mode.live || !this.cfg.stateFile) return;
+    try {
+      const data = {
+        version: 1, savedAt: Date.now(),
+        walletPublicKey: this.executor.wallet()?.publicKey || null,
+        positions: [...this.positions.values()].map(p => ({
+          mint: p.mint, tier: p.tier, openedAt: p.openedAt,
+          entryPriceSol: p.entryPriceSol, entryMcSol: p.entryMcSol,
+          sizeSol: p.sizeSol, order: p.order, buySolDelta: p.buySolDelta ?? null,
+          buyUnconfirmed: !!p.buyUnconfirmed,
+          exitPending: !!p.exitPending, exitReason: p.exitReason || null,
+          sellAttempts: p.sellAttempts || 0, lastSellError: p.lastSellError || null,
+          nextSellRetryAt: p.nextSellRetryAt || null,
+          pendingSell: p.pendingSell || null, pendingSellAt: p.pendingSellAt || null,
+        })),
+        risk: { day: this.risk.day, dailyPnlSol: this.risk.dailyPnlSol,
+          tradesToday: this.risk.tradesToday,
+          consecutiveLosses: this.risk.consecutiveLosses,
+          cooldownUntil: this.risk.cooldownUntil },
+        realizedPnlSol: this.realizedPnlSol, closedTrades: this.closedTrades,
+        stats: this.stats,
+      };
+      const tmp = `${this.cfg.stateFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data));
+      fs.renameSync(tmp, this.cfg.stateFile); // atomik: tidak korup saat crash
+    } catch (e) { this._err('persist', null, e); }
+  }
+  _restoreLiveState() {
+    if (!this.executor.mode.live || !this.cfg.stateFile) return;
+    let data;
+    try { data = JSON.parse(fs.readFileSync(this.cfg.stateFile, 'utf8')); }
+    catch { return; } // belum ada / korup: mulai bersih, jangan crash
+    const pub = this.executor.wallet()?.publicKey || null;
+    if (data.walletPublicKey && pub && data.walletPublicKey !== pub) {
+      this._rec('live_state_wallet_mismatch', { savedWallet: data.walletPublicKey });
+      return; // posisi wallet lain tidak boleh dijual wallet ini
+    }
+    const now = Date.now();
+    for (const p of data.positions || []) {
+      if (!p?.mint || this.positions.has(p.mint)) continue;
+      const pos = { ...p, restored: true };
+      // Lewat deadline exit saat bot mati: exit segera via sweep.
+      if (now - pos.openedAt >= this.cfg.exitSec * 1000) {
+        pos.exitPending = true; pos.exitReason = pos.exitReason || 'time_restart';
+        pos.nextSellRetryAt = now;
+      }
+      this.positions.set(pos.mint, pos);
+      this.risk.open.set(pos.mint, { sizeSol: pos.sizeSol, at: pos.openedAt });
+      this._scheduleExit(pos);
+    }
+    if (data.risk && data.risk.day === wibDay(now)) {
+      this.risk.dailyPnlSol = data.risk.dailyPnlSol || 0;
+      this.risk.tradesToday = data.risk.tradesToday || 0;
+      this.risk.consecutiveLosses = data.risk.consecutiveLosses || 0;
+      this.risk.cooldownUntil = data.risk.cooldownUntil || 0;
+    }
+    this.realizedPnlSol = data.realizedPnlSol || 0;
+    this.closedTrades = Array.isArray(data.closedTrades) ? data.closedTrades.slice(0, 20) : [];
+    if (data.stats) this.stats = { ...this.stats, ...data.stats };
+    if (this.positions.size)
+      this._rec('positions_restored', { count: this.positions.size,
+        mints: [...this.positions.keys()] });
+  }
+  // Timer exit tepat deadline (sweep 5dtk hanya cadangan): tanpa
+  // trade baru pun sell tetap terkirim di exitSec, bukan exitSec+10.
+  _scheduleExit(pos) {
+    if (pos.exitTimer) clearTimeout(pos.exitTimer);
+    const delay = pos.openedAt + this.cfg.exitSec * 1000 - Date.now();
+    if (delay <= 0) return; // sweep/onTrade menangani yang sudah lewat
+    pos.exitTimer = setTimeout(() => {
+      if (!this.positions.has(pos.mint) || pos.exitPending) return;
+      const price = this.stream.get(pos.mint)?.lastPriceSol || pos.entryPriceSol;
+      this._close(pos, price, 'time').catch(e => this._err('exit', pos.mint, e));
+    }, delay);
+    pos.exitTimer.unref?.();
   }
   _rec(event, obj) {
     const rec = { event, at: Date.now(), mode: this.executor.mode.live ? 'live' : 'paper', ...obj };
@@ -741,18 +950,40 @@ export class LiveEngine {
     this.stats.filterPass++;
     const risk = this.risk.canOpen(sig.mint, this.cfg.sizeSol);
     if (!risk.ok) { this.stats.riskReject++; if (compare) compare.riskReasons = risk.reasons; return this._rec('risk_reject', { ...base, reasons: risk.reasons }); }
+    // Saldo wallet diketahui tidak cukup (size + cadangan fee/rent):
+    // tolak sebelum kirim, jangan bakar fee tx yang pasti gagal.
+    const wb = this.executor.walletBalance;
+    if (this.executor.mode.live && wb.sol != null && wb.sol < this.cfg.sizeSol + 0.01) {
+      this.stats.riskReject++;
+      const reasons = [`saldo_wallet_${wb.sol}<size+fee_${(this.cfg.sizeSol + 0.01).toFixed(3)}`];
+      if (compare) compare.riskReasons = reasons;
+      return this._rec('risk_reject', { ...base, reasons });
+    }
+    // Reservasi slot risk SINKRON sebelum await buy: sinyal paralel
+    // tidak bisa sama-sama lolos maks posisi/cap harian/mint sama
+    // selagi buy pertama belum selesai (race lama).
+    this.risk.recordOpen(sig.mint, this.cfg.sizeSol);
     let order;
     try {
       order = await this.executor.execute('buy', sig.mint, { amountSol: this.cfg.sizeSol });
-    } catch (e) { if (compare) compare.orderError = true; this._err('buy', sig.mint, e); return null; }
+      if (this.executor.mode.live && !order?.signature)
+        throw new Error('buy live terkirim tanpa signature');
+    } catch (e) {
+      this.risk.cancelOpen(sig.mint);
+      if (compare) compare.orderError = true;
+      this._err('buy', sig.mint, e); return null;
+    }
     this.stats.orders++;
     this._scheduleBalanceRefresh();
     if (compare) compare.ordered = true;
-    this.risk.recordOpen(sig.mint, this.cfg.sizeSol);
     const pos = { mint: sig.mint, tier: tierName, openedAt: sig.at || Date.now(),
       entryPriceSol: base.entryPriceSol, entryMcSol: mcSolFromPrice(base.entryPriceSol),
-      sizeSol: this.cfg.sizeSol, order };
+      sizeSol: this.cfg.sizeSol, order,
+      buySolDelta: order.solDelta ?? null,
+      buyUnconfirmed: order.confirmation === 'timeout' };
     this.positions.set(sig.mint, pos);
+    this._scheduleExit(pos);
+    this._persistLiveState();
     // Pola dry-run pumpclaw: preview quote/fee/slippage dicatat sebelum
     // order dianggap jalan; hanya log, tidak mengubah keputusan.
     const preview = dryRunPreview({ side: 'buy', sizeSol: this.cfg.sizeSol,
@@ -779,7 +1010,33 @@ export class LiveEngine {
       const isLive = this.executor.mode.live;
       const attempts = isLive ? Math.max(1, this.cfg.sellRetryAttempts ?? 5) : 1;
       let order = null, lastErr = null;
-      for (let i = 0; i < attempts; i++) {
+      // Sell sebelumnya terkirim tapi konfirmasi timeout: cek status
+      // signature itu DULU. Confirmed = tutup; failed = kirim ulang;
+      // masih timeout = tunggu (kirim ulang bisa dobel sell).
+      if (isLive && pos.pendingSell?.signature) {
+        const conf = await this.executor.confirmSignature(pos.pendingSell.signature,
+          { timeoutMs: 3000 }).catch(() => ({ status: 'timeout' }));
+        if (conf.status === 'confirmed') {
+          order = { ...pos.pendingSell, confirmation: 'confirmed',
+            solDelta: pos.pendingSell.solDelta
+              ?? await this.executor.txSolDelta(pos.pendingSell.signature).catch(() => null) };
+          pos.pendingSell = null; pos.pendingSellAt = null;
+        } else if (conf.status === 'failed') {
+          this._rec('sell_tx_failed_onchain', { mint: pos.mint,
+            signature: pos.pendingSell.signature, err: conf.err });
+          pos.pendingSell = null; pos.pendingSellAt = null;
+        } else if (Date.now() - (pos.pendingSellAt || 0)
+            < (this.cfg.pendingSellMaxWaitSec ?? 90) * 1000) {
+          pos.exitPending = true;
+          pos.nextSellRetryAt = Date.now() + (this.cfg.sellRetrySweepDelayMs ?? 5000);
+          this._persistLiveState();
+          return null;
+        } else {
+          // Blockhash lama pasti kedaluwarsa: aman kirim ulang.
+          pos.pendingSell = null; pos.pendingSellAt = null;
+        }
+      }
+      for (let i = 0; !order && i < attempts; i++) {
         try {
           order = await this.executor.execute('sell', pos.mint, {
             amountSol: null,
@@ -787,6 +1044,17 @@ export class LiveEngine {
           });
           if (isLive && !order?.signature)
             throw new Error('sell live terkirim tanpa signature');
+          if (isLive && order.confirmation === 'timeout') {
+            // Terkirim, belum diketahui: JANGAN retry/dobel sell dan
+            // jangan tutup catatan. Sweep mengecek signature ini.
+            pos.pendingSell = order; pos.pendingSellAt = Date.now();
+            pos.exitPending = true;
+            pos.nextSellRetryAt = Date.now() + (this.cfg.sellRetrySweepDelayMs ?? 5000);
+            this._rec('sell_unconfirmed', { mint: pos.mint, tier: pos.tier,
+              signature: order.signature, nextSellRetryAt: pos.nextSellRetryAt });
+            this._persistLiveState();
+            return null;
+          }
           break;
         } catch (e) {
           order = null; lastErr = e;
@@ -810,14 +1078,23 @@ export class LiveEngine {
         this._rec('sell_failed_position_kept_open', { mint: pos.mint, tier: pos.tier,
           reason: pos.exitReason, sellAttempts: pos.sellAttempts,
           error: pos.lastSellError, nextSellRetryAt: pos.nextSellRetryAt });
+        this._persistLiveState();
         return null;
       }
-      // Signature sell ada (atau paper simulasi): baru tutup catatan.
+      // Signature sell terkonfirmasi (atau paper simulasi): baru
+      // tutup catatan.
+      if (pos.exitTimer) clearTimeout(pos.exitTimer);
       this.positions.delete(pos.mint);
       const closedAt = Date.now();
       const grossPct = (priceSol / pos.entryPriceSol - 1) * 100;
-      const netPct = grossPct - this.cfg.roundTripCostPct;
-      const pnlSol = pos.sizeSol * netPct / 100;
+      // PnL nyata dari delta SOL wallet buy+sell bila terbaca
+      // (termasuk fee/rent); model harga stream hanya fallback.
+      // Risk harian memakai angka nyata ini, bukan model.
+      const actualPnl = (pos.buySolDelta != null && order.solDelta != null)
+        ? +(pos.buySolDelta + order.solDelta).toFixed(9) : null;
+      const netPct = actualPnl != null ? actualPnl / pos.sizeSol * 100
+        : grossPct - this.cfg.roundTripCostPct;
+      const pnlSol = actualPnl ?? pos.sizeSol * netPct / 100;
       this.risk.recordClose(pos.mint, pnlSol, closedAt);
       this.stats.exits++;
       this._scheduleBalanceRefresh();
@@ -832,6 +1109,7 @@ export class LiveEngine {
         grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
         pnlSol: +pnlSol.toFixed(6) });
       this.closedTrades.length = Math.min(this.closedTrades.length, 20);
+      this._persistLiveState();
       return this._rec('order_exit', { mint: pos.mint, tier: pos.tier, reason: pos.exitReason,
         entryMcSol: pos.entryMcSol ?? mcSolFromPrice(pos.entryPriceSol),
         exitMcSol: mcSolFromPrice(priceSol),
@@ -839,7 +1117,8 @@ export class LiveEngine {
         grossPct: +grossPct.toFixed(3), netPct: +netPct.toFixed(3),
         pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
         sellAttempts: pos.sellAttempts || 0,
-        pnlModel: 'stream_price_cost_model_not_actual_fill' });
+        pnlModel: actualPnl != null ? 'actual_wallet_sol_delta'
+          : 'stream_price_cost_model_not_actual_fill' });
     } finally {
       if (this.positions.has(pos.mint)) pos.closing = false;
     }
@@ -862,9 +1141,40 @@ export class LiveEngine {
       this.enrichCache.delete(this.enrichCache.keys().next().value);
     return { removed, stream: this.stream.size, enrichCache: this.enrichCache.size };
   }
+  // Buy terkirim tapi konfirmasi timeout: cek berkala. Gagal di
+  // chain = posisi hantu dibuang (fee saja yang hilang); confirmed
+  // = lanjut normal dengan delta SOL nyata.
+  async _checkBuyConfirmation(pos) {
+    if (pos.buyChecking || !pos.order?.signature) return;
+    pos.buyChecking = true;
+    try {
+      const conf = await this.executor.confirmSignature(pos.order.signature,
+        { timeoutMs: 3000 }).catch(() => ({ status: 'timeout' }));
+      if (conf.status === 'confirmed') {
+        pos.buyUnconfirmed = false;
+        pos.buySolDelta = pos.buySolDelta
+          ?? await this.executor.txSolDelta(pos.order.signature).catch(() => null);
+        this._rec('buy_confirmed_late', { mint: pos.mint, signature: pos.order.signature });
+        this._persistLiveState();
+      } else if (conf.status === 'failed') {
+        if (pos.exitTimer) clearTimeout(pos.exitTimer);
+        this.positions.delete(pos.mint);
+        const feeDelta = await this.executor.txSolDelta(pos.order.signature).catch(() => null);
+        this.risk.recordClose(pos.mint, feeDelta ?? 0);
+        this.realizedPnlSol += feeDelta ?? 0;
+        this._rec('buy_failed_onchain', { mint: pos.mint,
+          signature: pos.order.signature, err: conf.err, pnlSol: feeDelta });
+        this._persistLiveState();
+      }
+    } finally { pos.buyChecking = false; }
+  }
   sweep(now = Date.now()) {
     this.filterCompare.sweep(now);
     for (const pos of [...this.positions.values()]) {
+      if (pos.buyUnconfirmed && now >= (pos.nextBuyCheckAt || 0)) {
+        pos.nextBuyCheckAt = now + 5000;
+        this._checkBuyConfirmation(pos).catch(e => this._err('buy_confirm', pos.mint, e));
+      }
       // Sell live gagal semua retry: posisi tetap terbuka, sweep
       // mencoba lagi sesudah jadwal retry (harga stream terakhir).
       if (pos.exitPending) {
@@ -873,7 +1183,7 @@ export class LiveEngine {
           this._close(pos, price, pos.exitReason || 'time_last_known', now)
             .catch(e => this._err('exit', pos.mint, e));
         }
-      } else if (now - pos.openedAt >= (this.cfg.exitSec + 10) * 1000) {
+      } else if (now - pos.openedAt >= (this.cfg.exitSec + 2) * 1000) {
         const price = this.stream.get(pos.mint)?.lastPriceSol || pos.entryPriceSol;
         this._close(pos, price, 'time_last_known', now).catch(e => this._err('exit', pos.mint, e));
       }
@@ -890,6 +1200,9 @@ export class LiveEngine {
         currentMcSol: mcSolFromPrice(lastPriceSol),
         exitPending: !!p.exitPending, sellAttempts: p.sellAttempts || 0,
         lastSellError: p.lastSellError || null,
+        buyUnconfirmed: !!p.buyUnconfirmed,
+        pendingSellSignature: p.pendingSell?.signature || null,
+        restored: !!p.restored,
         ageSec: +Math.max(0, (now - p.openedAt) / 1000).toFixed(1),
         exitInSec: +Math.max(0, this.cfg.exitSec - (now - p.openedAt) / 1000).toFixed(1),
         unrealizedNetPct: +netPct.toFixed(3),

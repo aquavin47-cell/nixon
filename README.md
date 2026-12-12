@@ -59,6 +59,20 @@ Exit live: sell wajib terkirim — retry backoff
 ditutup sebelum ada signature sell. Semua retry gagal = posisi tetap
 terbuka berlabel exitPending (log `sell_failed_position_kept_open`),
 sweep mencoba lagi berkala; tidak ada lagi `order_exit` order:null.
+Audit jalur live 2026-12-13: buy/sell menunggu konfirmasi on-chain
+(`getSignatureStatuses`; tx gagal = error, bukan posisi/order
+sukses), signature diketahui lokal sebelum kirim sehingga respons
+RPC hilang tidak memicu kirim ulang dobel, sell timeout dicek
+statusnya dulu sebelum retry, PnL/risk memakai delta SOL wallet
+nyata buy+sell bila terbaca (model harga stream hanya fallback),
+slot risk direservasi sinkron sebelum buy (race paralel tertutup),
+posisi live + risk harian dipersist ke `data/live-state.json`
+(restart memulihkan posisi lewat deadline sebagai exitPending dan
+cap harian tidak reset), exit timer tepat deadline, notifikasi
+stream duplikat didedupe, `.env` menang atas env proses lama.
+Sisa risiko jujur: sell pumpportal 100% menjual seluruh saldo mint
+itu di wallet (termasuk sisa lama bila ada), dan PnL delta nyata
+memasukkan rent akun token yang baru kembali sesudah claim manual.
 
 ## Claim manual rent (terpisah, tidak otomatis)
 Sesudah sell, akun token kosong menyimpan rent ±0,002 SOL. Claim

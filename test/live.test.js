@@ -421,3 +421,178 @@ console.log(`live.test prefetch PASS ${n} check`);
   }
 }
 console.log(`live.test sell-retry PASS ${n} check`);
+
+// Audit jalur live 2026-12-13: konfirmasi tx, race risk, persistensi
+// restart, sell timeout anti-dobel, PnL delta nyata, fallback env.
+{
+  // Fallback nama env lama .env VPS user
+  const seed2 = crypto.randomBytes(32);
+  ok(walletFromEnv({ BOT_WALLET_PRIVATE_KEY: JSON.stringify([...seed2]) })?.publicKey,
+    'BOT_WALLET_PRIVATE_KEY fallback terbaca');
+  const exRpc = new Executor({ env: { SOLANA_RPC_URLS: 'https://a.example, https://b.example' },
+    fetchFn: async () => { throw new Error('x'); } });
+  ok(exRpc.rpcUrl === 'https://a.example', 'SOLANA_RPC_URLS ambil pertama');
+  // Filter: largest/score hilang = unverified (live fail-closed)
+  const miss = evaluateFilters({ ...enrich, largestPct: null, scoreNormalised: null }, stream);
+  ok(miss.unverified.includes('largest_belum_terindeks')
+    && miss.unverified.includes('score_belum_terindeks'), 'largest/score hilang unverified');
+}
+{
+  // Executor: konfirmasi failed/confirmed + delta SOL + saldo token
+  const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+    SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
+    SOLANA_RPC_URL: 'https://rpc.example' };
+  const mkFetch = status => async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (body.method === 'getSignatureStatuses')
+      return { ok: true, json: async () => ({ result: { value: [status] } }) };
+    if (body.method === 'getTransaction')
+      return { ok: true, json: async () => ({ result: {
+        transaction: { message: { accountKeys: [ex.wallet().publicKey, 'Lain111'] } },
+        meta: { preBalances: [500000000, 0], postBalances: [398000000, 0] } } }) };
+    if (body.method === 'getTokenAccountsByOwner')
+      return { ok: true, json: async () => ({ result: { value: [
+        { account: { data: { parsed: { info: { tokenAmount: { amount: '12345' } } } } } },
+        { account: { data: { parsed: { info: { tokenAmount: { amount: '55' } } } } } }] } }) };
+    throw new Error('method tak dikenal ' + body.method);
+  };
+  const ex = new Executor({ env: liveEnv, cfg: { confirmTimeoutMs: 100, confirmPollMs: 10 },
+    fetchFn: mkFetch({ confirmationStatus: 'confirmed', err: null, slot: 7 }) });
+  ok((await ex.confirmSignature('sig1')).status === 'confirmed', 'konfirmasi confirmed');
+  ok(Math.abs(await ex.txSolDelta('sig1') + 0.102) < 1e-9, 'delta SOL wallet dari meta tx');
+  ok(await ex.tokenBalanceRaw('Mint111') === 12400n, 'saldo token raw sebenarnya');
+  ex.fetchFn = mkFetch({ confirmationStatus: 'confirmed', err: { InstructionError: [0, 'Custom'] } });
+  ok((await ex.confirmSignature('sig2')).status === 'failed', 'konfirmasi err = failed');
+  ex.fetchFn = mkFetch(null);
+  ok((await ex.confirmSignature('sig3')).status === 'timeout', 'belum ada status = timeout');
+}
+{
+  const mkLive = (logs, cfg = {}, fetchFn = null) => {
+    const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+      SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
+      SOLANA_RPC_URL: 'https://rpc.example' };
+    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+      sellRetryAttempts: 3, sellRetryDelayMs: 0, ...cfg },
+      env: liveEnv, log: r => logs.push(r),
+      fetchFn: fetchFn || (async url => String(url).includes('rugcheck')
+        ? { ok: true, json: async () => report }
+        : { ok: true, json: async () => ({ result: { value: 500000000 } }) }) });
+    clearInterval(eng._balanceTimer);
+    return eng;
+  };
+  const seedStream = (eng, mint) => {
+    for (let i = 0; i < 10; i++)
+      eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
+  };
+  const warm = async (eng, ...mints) => { // isi cache RugCheck (live fail-closed)
+    for (const m of mints) eng.prefetch(m, 90);
+    await new Promise(r => setTimeout(r, 10));
+  };
+  // Buy tx gagal on-chain: tidak ada posisi hantu, slot risk kembali
+  {
+    const logs = []; const eng = mkLive(logs);
+    eng.executor.execute = async () => { const e = new Error('tx buy gagal on-chain');
+      e.txFailed = true; e.signature = 'buyFailSig'; throw e; };
+    const mint = 'MintBuyFail1111111111111111111111111111';
+    seedStream(eng, mint); await warm(eng, mint);
+    await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
+    ok(eng.positions.size === 0 && eng.risk.open.size === 0
+      && eng.risk.tradesToday === 0 && eng.stats.orders === 0,
+      'buy gagal on-chain: tanpa posisi hantu, slot risk kembali');
+  }
+  // Race: buy paralel tidak menembus maks posisi
+  {
+    const logs = []; const eng = mkLive(logs, { risk: { maxOpenPositions: 1 } });
+    eng.executor.execute = async (action, mint) => {
+      await new Promise(r => setTimeout(r, 30));
+      return { simulated: false, action, mint, signature: 'sig' + mint.slice(0, 4), confirmation: 'confirmed' };
+    };
+    const m1 = 'MintRaceA111111111111111111111111111111';
+    const m2 = 'MintRaceB111111111111111111111111111111';
+    seedStream(eng, m1); seedStream(eng, m2); await warm(eng, m1, m2);
+    await Promise.all([
+      eng.onSignal('awal5', { mint: m1, entryPriceSol: 1e-7, mcSol: 100 }),
+      eng.onSignal('awal5', { mint: m2, entryPriceSol: 1e-7, mcSol: 100 }),
+    ]);
+    ok(eng.positions.size === 1 && eng.stats.orders === 1 && eng.stats.riskReject === 1,
+      'race buy paralel: maks posisi tidak tembus');
+    for (const p of eng.positions.values()) clearTimeout(p.exitTimer);
+  }
+  // Sell konfirmasi timeout: tidak dobel kirim; sweep cek signature
+  // lama, confirmed -> tutup dengan PnL delta nyata buy+sell.
+  {
+    const logs = []; const eng = mkLive(logs);
+    let sellCalls = 0;
+    eng.executor.execute = async (action, mint) => { sellCalls++;
+      return { simulated: false, action, mint, signature: 'sellPendingSig',
+        confirmation: 'timeout', solDelta: null }; };
+    const mint = 'MintSellTimeout11111111111111111111111';
+    const pos = { mint, tier: 'awal5', openedAt: Date.now() - 21000,
+      entryPriceSol: 1e-7, entryMcSol: 100, sizeSol: 0.1, buySolDelta: -0.102,
+      order: { simulated: false, action: 'buy', mint, signature: 'buySig' } };
+    eng.positions.set(mint, pos); eng.risk.recordOpen(mint, 0.1);
+    eng.stream.set(mint, { cumVolumeSol: 0, buyers: new Map(), lastPriceSol: 1.1e-7, lastAt: Date.now() });
+    const rec1 = await eng._close(pos, 1.1e-7, 'time');
+    ok(rec1 === null && sellCalls === 1 && eng.positions.has(mint)
+      && pos.pendingSell.signature === 'sellPendingSig'
+      && logs.some(l => l.event === 'sell_unconfirmed'),
+      'sell timeout: catatan tetap terbuka, pending signature tercatat');
+    eng.executor.confirmSignature = async () => ({ status: 'confirmed' });
+    eng.executor.txSolDelta = async () => 0.115;
+    pos.nextSellRetryAt = Date.now() - 1;
+    eng.sweep();
+    await new Promise(r => setTimeout(r, 10));
+    const exit = logs.find(l => l.event === 'order_exit');
+    ok(sellCalls === 1 && !eng.positions.has(mint) && exit
+      && Math.abs(exit.pnlSol - 0.013) < 1e-9
+      && exit.pnlModel === 'actual_wallet_sol_delta',
+      'sweep konfirmasi sell lama tanpa dobel kirim, PnL delta nyata +0,013');
+  }
+  // Persistensi: posisi live + risk harian selamat dari restart
+  {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nixon-live-'));
+    const stateFile = path.join(dir, 'live-state.json');
+    const key = JSON.stringify([...crypto.randomBytes(32)]);
+    const mk = logs => {
+      const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20, stateFile },
+        env: { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+          SOLANA_PRIVATE_KEY: key, SOLANA_RPC_URL: 'https://rpc.example' },
+        log: r => logs.push(r),
+        fetchFn: async url => String(url).includes('rugcheck')
+          ? { ok: true, json: async () => report }
+          : { ok: true, json: async () => ({ result: { value: 500000000 } }) } });
+      clearInterval(eng._balanceTimer);
+      return eng;
+    };
+    const logs1 = []; const eng1 = mk(logs1);
+    eng1.executor.execute = async (action, mint) =>
+      ({ simulated: false, action, mint, signature: 'buyPersistSig',
+        confirmation: 'confirmed', solDelta: -0.102 });
+    const mint = 'MintPersist1111111111111111111111111111';
+    seedStream(eng1, mint);
+    eng1.prefetch(mint, 90); await new Promise(r => setTimeout(r, 10));
+    await eng1.onSignal('awal5', { mint, at: Date.now() - 25000, entryPriceSol: 1e-7, mcSol: 100 });
+    ok(fs.existsSync(stateFile), 'state live tertulis ke disk sesudah buy');
+    for (const p of eng1.positions.values()) clearTimeout(p.exitTimer);
+    const logs2 = []; const eng2 = mk(logs2); // restart
+    const restored = eng2.positions.get(mint);
+    ok(restored && restored.restored && restored.exitPending
+      && eng2.risk.open.has(mint) && eng2.risk.tradesToday === 1
+      && logs2.some(l => l.event === 'positions_restored'),
+      'restart: posisi lewat deadline dipulihkan exitPending, cap harian utuh');
+    eng2.executor.execute = async (action, m) =>
+      ({ simulated: false, action, mint: m, signature: 'sellPersistSig',
+        confirmation: 'confirmed', solDelta: 0.09 });
+    eng2.sweep();
+    await new Promise(r => setTimeout(r, 10));
+    ok(!eng2.positions.has(mint) && logs2.some(l => l.event === 'order_exit'),
+      'posisi pulihan dijual sweep sesudah restart');
+    const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    ok(saved.positions.length === 0, 'state disk bersih sesudah exit pulihan');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+console.log(`live.test audit PASS ${n} check`);

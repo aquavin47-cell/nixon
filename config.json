@@ -91,7 +91,9 @@
     "execution": {
       "route": "pumpportal",
       "slippagePct": 15,
-      "priorityFeeSol": 0.0005
+      "priorityFeeSol": 0.0005,
+      "confirmTimeoutMs": 20000,
+      "confirmPollMs": 700
     },
     "filterNonBlocking": true,
     "prefetchMaxInFlight": 6,
@@ -102,7 +104,8 @@
     "prefetchRateLimitPauseSec": 15,
     "sellRetryAttempts": 5,
     "sellRetryDelayMs": 1000,
-    "sellRetrySweepDelayMs": 5000
+    "sellRetrySweepDelayMs": 5000,
+    "pendingSellMaxWaitSec": 90
   },
   "burst_continuation": {
     "continuationSec": 3,

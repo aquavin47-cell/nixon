@@ -25,8 +25,12 @@ import { LiveEngine } from './live.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+// .env MENANG atas environment proses: edit .env + restart harus
+// mengubah mode (env lama pm2 tidak boleh diam-diam menimpa).
+// Tanda kutip di nilai dibuang.
 for (const line of (fs.existsSync(path.join(ROOT, '.env')) ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : '').split('\n')) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim();
+  const m = line.match(/^([A-Z_]+)=(.*)$/);
+  if (m) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
 }
 const DEMO = process.argv.includes('--demo');
 const SMOKE = process.argv.includes('--smoke');
@@ -75,7 +79,8 @@ const previousSession = summarizePrevious(loadSnapshot(snapshotFile), stats.star
 // terpilih (config burst_live) sesudah filter holder/dev/bundler/fee
 // + risk guard. Live hanya user flip DRY_RUN=false + LIVE_CONFIRM.
 const live = new LiveEngine({
-  cfg: cfg.burst_live || {}, env: process.env,
+  cfg: { ...(cfg.burst_live || {}), stateFile: path.join(dataDir, 'live-state.json') },
+  env: process.env,
   log: rec => append('burst-live.jsonl', rec),
   killFile: path.join(dataDir, 'KILL'),
   enrichmentEnabled: !DEMO,
@@ -117,7 +122,20 @@ function prefetchPriority(det, trade, now) {
   if (ageSec >= 60 && (trade.sol || 0) >= 1) return 10;
   return 0;
 }
+// Notifikasi logsSubscribe commitment processed bisa duplikat ~2x
+// (terbukti sampel live 2026-12-12): dedupe per signature+mint+
+// side+owner+jumlah supaya burst/buyer unik/volume tidak dobel.
+const seenTrades = new Map();
+function isDuplicateTrade(trade) {
+  if (!trade.signature) return false;
+  const key = `${trade.signature}|${trade.mint}|${trade.side}|${trade.owner}|${trade.sol}|${trade.tokens}`;
+  if (seenTrades.has(key)) return true;
+  seenTrades.set(key, Date.now());
+  while (seenTrades.size > 20000) seenTrades.delete(seenTrades.keys().next().value);
+  return false;
+}
 function processTrade(trade, receivedAt = Date.now()) {
+  if (isDuplicateTrade(trade)) { stats.duplicates = (stats.duplicates || 0) + 1; return; }
   stats.trades++; stats.lastTradeAt = Date.now();
   live.onTrade(trade);
   const now = Date.now();
