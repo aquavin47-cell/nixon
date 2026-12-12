@@ -12,6 +12,7 @@ const state = {
       exit33s: { n: 2, wr: 0.5, expectancyNetPct: 1.2, totalPnlSol: 0.024 },
       exit60s: { n: 2, wr: 0.5, expectancyNetPct: -0.5, totalPnlSol: -0.01 },
     },
+    triggerCompare: { exitSec: 33, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (semua)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Shadow keduanya', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
     curve33: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
@@ -38,6 +39,8 @@ assert.match(html, /Perbandingan filter \(shadow paper\)/);
 assert.match(html, /Exit 20s \(shadow\)/);
 assert.match(html, /WR 20s/);
 assert.match(html, /filtercmp/);
+assert.match(html, /Perbandingan trigger \(shadow\)/);
+assert.match(html, /triggercmp/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.match(html, /<details>/);

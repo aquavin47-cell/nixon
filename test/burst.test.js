@@ -126,6 +126,31 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   da.cleanup(181001);
   ok(da.firstSeen.size === 0 && da.byMint.size === 0, 'firstSeen kedaluwarsa dibuang');
 }
+
+// Shadow pembanding trigger: momentum belum ekstrem + buyer unik
+{
+  const b = new PaperBook({ roundTripCostPct: 3 });
+  const mk = (mint, momentumPct, uniqueBuyers, exitPrice) => {
+    b.openSignal({ mint, at: 0, entryPriceSol: 1, windowSec: 5, triggerMetrics: { momentumPct, uniqueBuyers } });
+    b.onTrade({ mint, priceSol: exitPrice }, 34000);
+  };
+  mk('T1', 5, 4, 1.10);   // keduanya, net +7
+  mk('T2', 25, 1, 0.90);  // spike + buyer kurang, net -13
+  mk('T3', 10, 2, 1.00);  // momentum ok saja, net -3
+  const tc = b.triggerCompareStats();
+  const by = k => tc.buckets.find(x => x.key === k);
+  ok(by('utama').signals === 3 && by('utama').n === 3 && Math.abs(by('utama').expectancyNetPct - (-3)) < 0.01, 'triggerCompare utama semua sinyal');
+  ok(by('momentum_belum_ekstrem').n === 2 && Math.abs(by('momentum_belum_ekstrem').expectancyNetPct - 2) < 0.01, 'shadow momentum <=15% expectancy');
+  ok(by('spike_ditolak').n === 1 && by('spike_ditolak').expectancyNetPct === -13, 'spike >15% tertolak shadow');
+  ok(by('buyer_unik_cukup').n === 1 && by('buyer_unik_cukup').expectancyNetPct === 7, 'shadow buyer unik >=3');
+  ok(by('buyer_unik_kurang').n === 2 && by('keduanya').signals === 1 && by('keduanya').n === 1, 'buyer kurang + keduanya');
+  ok(by('utama').seNetPct != null && !('nets' in b.triggerCompare.utama), 'agregat hemat RAM tanpa nets');
+  // momentum jendela dari detector features
+  const dm = new BurstDetector({ windowSec: 5 });
+  dm.add({ mint: 'MM', owner: 'a', side: 'buy', sol: 1, priceSol: 1e-7 }, 1000);
+  dm.add({ mint: 'MM', owner: 'b', side: 'buy', sol: 1, priceSol: 1.2e-7 }, 2000);
+  ok(dm.features('MM', 2000).w5.priceChangePct === 20 && dm.features('MM', 2000).w5.uniqueBuyers === 2, 'features momentum jendela + buyer unik');
+}
 // Hemat RAM: PaperBook cap done, statistik kumulatif utuh via arsip
 {
   const mk = maxDone => {

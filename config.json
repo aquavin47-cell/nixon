@@ -104,5 +104,10 @@
     "maxDone": 2000,
     "curveMaxPoints": 300,
     "cleanupSec": 30
+  },
+  "burst_trigger_shadow": {
+    "maxMomentumPct": 15,
+    "minUniqueBuyers": 3,
+    "exitSec": 33
   }
 }

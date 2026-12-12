@@ -47,6 +47,12 @@ export class BurstDetector {
         sellSol: +sells.reduce((a, t) => a + t.sol, 0).toFixed(4),
         netBuySol: +(buys.reduce((a, t) => a + t.sol, 0) - sells.reduce((a, t) => a + t.sol, 0)).toFixed(4),
         buyShare: s.length ? +(buys.length / s.length).toFixed(3) : 0,
+        // Momentum jendela: harga trade pertama -> terakhir di jendela.
+        // Dipakai shadow pembanding trigger (tolak spike >15%).
+        priceChangePct: (() => {
+          const priced = s.filter(t => t.priceSol > 0);
+          return priced.length >= 2 ? +((priced[priced.length - 1].priceSol / priced[0].priceSol - 1) * 100).toFixed(3) : null;
+        })(),
       };
     }
     return out;
@@ -114,6 +120,7 @@ export class BurstDetector {
         mint: t.mint, at: now, triggerAt: cand.triggerAt,
         entryPriceSol: t.priceSol || cand.entryPriceSol, trigger: cand.trigger,
         features: cand.features, featuresConfirm: this.features(t.mint, now),
+        triggerMetrics: (() => { const w = this.features(t.mint, now)[`w${this.cfg.windowSec}`] || {}; return { momentumPct: w.priceChangePct ?? null, uniqueBuyers: w.uniqueBuyers ?? null }; })(),
         windowSec: this.cfg.windowSec,
         observedAgeSec: this.firstSeen.has(t.mint) ? +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1) : null,
         mcSol,
@@ -156,7 +163,7 @@ export class BurstDetector {
     this.lastSignal.set(t.mint, now);
     if (!(this.cfg.continuationSec > 0)) {
       this.filterStats.accepted++;
-      return { mint: t.mint, at: now, triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f, windowSec: this.cfg.windowSec, observedAgeSec, mcSol, continuation: null };
+      return { mint: t.mint, at: now, triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f, windowSec: this.cfg.windowSec, observedAgeSec, mcSol, continuation: null, triggerMetrics: { momentumPct: w.priceChangePct ?? null, uniqueBuyers: w.uniqueBuyers ?? null } };
     }
     this.pending.set(t.mint, {
       triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f,
@@ -189,12 +196,20 @@ export class PaperBook {
       // Hemat RAM: posisi selesai diarsipkan jadi agregat ringkas;
       // statistik kumulatif & kurva tetap utuh, objek besar dibuang.
       maxDone: 2000, curveMaxPoints: 300,
+      // Shadow pembanding trigger awal5 (tidak mengubah sinyal/order):
+      // momentum jendela belum ekstrem + buyer unik, dinilai exit 33dtk.
+      triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 33 },
       ...cfg,
     };
     this.open = [];
     this.done = [];
     this.archive = { exits: {}, variants: {} }; // key -> agregat + nets[]
     this.archivedPositions = 0;
+    // Agregat angka saja per kelompok trigger (hemat RAM: tanpa
+    // riwayat per sinyal, tanpa nets[]; SE dari sumSq).
+    this.triggerCompare = {};
+    for (const key of ['utama','momentum_belum_ekstrem','spike_ditolak','buyer_unik_cukup','buyer_unik_kurang','keduanya'])
+      this.triggerCompare[key] = { signals: 0, n: 0, wins: 0, sumNet: 0, sumSq: 0, sumPnl: 0, stale: 0 };
   }
   _aggNew() { return { n: 0, wins: 0, sumNet: 0, sumPnl: 0, stale: 0, nets: [],
     fresh: { n: 0, wins: 0, sumNet: 0, sumPnl: 0 }, tp: 0, sl: 0, time: 0,
@@ -241,13 +256,62 @@ export class PaperBook {
     const step = Math.ceil(all.length / this.cfg.curveMaxPoints);
     return all.filter((_, i) => i % step === 0 || i === all.length - 1);
   }
+  _triggerGroups(signal) {
+    const cfg = this.cfg.triggerShadow || {};
+    const w = signal.featuresConfirm?.[`w${signal.windowSec || 5}`] || signal.features?.[`w${signal.windowSec || 5}`] || {};
+    const momentumPct = signal.triggerMetrics?.momentumPct ?? w.priceChangePct ?? null;
+    const uniqueBuyers = signal.triggerMetrics?.uniqueBuyers ?? w.uniqueBuyers ?? null;
+    const groups = ['utama'];
+    const momOk = momentumPct != null && momentumPct <= (cfg.maxMomentumPct ?? 15);
+    const buyOk = uniqueBuyers != null && uniqueBuyers >= (cfg.minUniqueBuyers ?? 3);
+    if (momentumPct != null) groups.push(momOk ? 'momentum_belum_ekstrem' : 'spike_ditolak');
+    if (uniqueBuyers != null) groups.push(buyOk ? 'buyer_unik_cukup' : 'buyer_unik_kurang');
+    if (momOk && buyOk) groups.push('keduanya');
+    return groups;
+  }
   openSignal(signal) {
     const pos = {
       ...signal, exits: {}, variants: {}, openedAt: signal.at,
       lastPriceSol: signal.entryPriceSol, lastTradeAt: signal.at,
+      triggerGroups: this._triggerGroups(signal),
     };
+    for (const g of pos.triggerGroups) this.triggerCompare[g].signals++;
     this.open.push(pos);
     return pos;
+  }
+  _recordTriggerCompare(pos, e) {
+    if (e.kind !== 'time' || e.sec !== (this.cfg.triggerShadow?.exitSec ?? 33)) return;
+    for (const g of pos.triggerGroups || ['utama']) {
+      const a = this.triggerCompare[g]; if (!a) continue;
+      a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
+      if (e.netPct > 0) a.wins++;
+      if (e.stale) a.stale++;
+    }
+  }
+  triggerCompareStats() {
+    const cfg = this.cfg.triggerShadow || {};
+    const labels = {
+      utama: 'Utama awal5 (semua)',
+      momentum_belum_ekstrem: `Shadow momentum ≤${cfg.maxMomentumPct ?? 15}%`,
+      spike_ditolak: `Spike >${cfg.maxMomentumPct ?? 15}% (tertolak shadow)`,
+      buyer_unik_cukup: `Shadow buyer unik ≥${cfg.minUniqueBuyers ?? 3}`,
+      buyer_unik_kurang: `Buyer unik <${cfg.minUniqueBuyers ?? 3} (tertolak shadow)`,
+      keduanya: 'Shadow keduanya',
+    };
+    return {
+      exitSec: cfg.exitSec ?? 33,
+      maxMomentumPct: cfg.maxMomentumPct ?? 15,
+      minUniqueBuyers: cfg.minUniqueBuyers ?? 3,
+      buckets: Object.entries(this.triggerCompare).map(([key, a]) => {
+        const mean = a.n ? a.sumNet / a.n : null;
+        const variance = a.n > 1 ? Math.max(0, (a.sumSq - a.n * mean * mean) / (a.n - 1)) : null;
+        return { key, label: labels[key], signals: a.signals, n: a.n,
+          wr: a.n ? +(a.wins / a.n).toFixed(3) : null,
+          expectancyNetPct: mean == null ? null : +mean.toFixed(3),
+          seNetPct: variance == null ? null : +Math.sqrt(variance / a.n).toFixed(3),
+          totalPnlSol: +a.sumPnl.toFixed(6), stale: a.stale };
+      }),
+    };
   }
   _exitRecord(pos, { sec, at, priceSol, priceAt, reason, variant = null }) {
     const grossPct = (priceSol / pos.entryPriceSol - 1) * 100;
@@ -309,6 +373,7 @@ export class PaperBook {
           pos.exits[sec] = this._exitRecord(pos, {
             sec, at: now, priceSol: trade.priceSol, priceAt: now, reason: 'time',
           });
+          this._recordTriggerCompare(pos, pos.exits[sec]);
           closed.push({ mint: pos.mint, ...pos.exits[sec] });
         }
       }
@@ -339,6 +404,7 @@ export class PaperBook {
             sec, at: now, priceSol: pos.lastPriceSol,
             priceAt: pos.lastTradeAt, reason: 'time_last_known',
           });
+          this._recordTriggerCompare(pos, pos.exits[sec]);
           closed.push({ mint: pos.mint, ...pos.exits[sec] });
         }
       }

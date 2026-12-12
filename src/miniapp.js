@@ -49,6 +49,8 @@ details h2{margin-top:10px}
 <section class="grid" id="kpis"></section>
 <h2>Tier awal5</h2><section class="tiers" id="tiers"></section>
 <details><summary>Detail performa</summary><h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s*</th><th>Exp 20s*</th><th>PnL 20s*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h2>Perbandingan trigger (shadow)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>Sinyal</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="triggercmp"></tbody></table></div>
+<p class="s" id="triggercmp-note"></p>
 <p class="s">*Exit 20s shadow pembanding saja, exit order tetap 33s. Ekstrapolasi trade/hari dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
 </details><details><summary>Kesiapan live &amp; filter</summary><h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
 <h2>Perbandingan filter (shadow paper)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="filtercmp"></tbody></table></div>
@@ -94,6 +96,11 @@ function render(){
  }).join('');
  document.getElementById('rows').innerHTML=s.tiers.map(t=>{const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};
   return '<tr><td>'+t.name+'</td><td>'+fmt(t.signals,0)+'</td><td>'+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+'</td><td>'+pct(c.wr)+'</td><td class="'+cls(c.expectancyNetPct)+'">'+signed(c.expectancyNetPct)+'</td><td class="'+cls(c.totalPnlSol)+'">'+signed(c.totalPnlSol,' SOL')+'</td><td>'+pct(a.wr)+'</td><td class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</td><td class="'+cls(a.totalPnlSol)+'">'+signed(a.totalPnlSol,' SOL')+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td></tr>'}).join('');
+ const TC=t0.triggerCompare||{};
+ document.getElementById('triggercmp').innerHTML=(TC.buckets||[]).length?TC.buckets.map(b=>
+  '<tr><td>'+b.label+'</td><td>'+fmt(b.signals,0)+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
+  :'<tr><td colspan="8">Menunggu sinyal awal5 tertutup exit 33 dtk.</td></tr>';
+ document.getElementById('triggercmp-note').textContent='Shadow saja, tidak mengubah sinyal/order utama: momentum jendela 5 dtk ≤'+fmt(TC.maxMomentumPct,0)+'% (spike di atasnya tertolak shadow) dan buyer unik ≥'+fmt(TC.minUniqueBuyers,0)+', dinilai exit '+(TC.exitSec||33)+' dtk sesudah biaya model. Kelompok tumpang tindih — bandingkan expectancy vs utama, bukan jumlahnya. n kecil belum bukti.';
  const L=s.live||{},R=L.readiness||{},RK=L.risk||{},ST=L.stats||{};
  document.getElementById('live').innerHTML=[
   ['Mode',R.live?'LIVE':'PAPER','DRY_RUN '+(R.dryRun?'aktif':'mati')+' · route '+(R.route||'—')],

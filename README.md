@@ -138,3 +138,18 @@ sinyal tier terpilih (config `burst_live.tier`, default `awal5`) saja:
 ## Mini App responsif
 Mobile seperti semula; desktop >=1024px: lebar 1440px, KPI 4 kolom,
 kartu tier lega, tabel besar; >=1600px tier 5 kolom sejajar.
+
+## Shadow pembanding trigger awal5 (2026-12-12)
+Atas persetujuan user sesudah sesi pagi expectancy negatif (entry
+sering membeli puncak burst): dua syarat calon trigger dibandingkan
+sebagai shadow saja, TIDAK mengubah sinyal/order utama. Kelompok:
+utama (semua sinyal awal5), shadow momentum jendela 5 detik <=15%
+(spike >15% = tertolak shadow), shadow buyer unik >=3 di jendela
+yang sama (di bawahnya tertolak shadow), dan keduanya. Momentum =
+harga trade pertama -> harga konfirmasi entry di jendela 5 detik.
+Dinilai exit 33 detik sesudah biaya model 3%, size 0,1 SOL; agregat
+sinyal/n/WR/expectancy/±SE/PnL/stale tampil di Mini App (Detail
+performa), `/api/state` tier `triggerCompare`, dan laporan
+kalibrasi. Kelompok tumpang tindih — bandingkan expectancy vs utama.
+Hemat RAM: agregat angka saja per kelompok (SE dari sumSq), tanpa
+riwayat per sinyal. Ambang di config `burst_trigger_shadow`.
