@@ -18,7 +18,7 @@ const state = {
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
   live: { readiness: { live: false, dryRun: true, route: 'pumpportal', walletConfigured: false },
-    tier: 'awal5', sizeSol: 0.1, exitSec: 33,
+    tier: 'awal5', sizeSol: 0.1, exitSec: 20,
     risk: { dailyPnlSol: 0.007, tradesToday: 2, openPositions: 1, killSwitch: false },
     paperBalance: { startSol: 0.5, realizedPnlSol: 0.007, balanceSol: 0.507, openExposureSol: 0.1, unrealizedPnlSol: -0.002, equitySol: 0.505, closedTrades: 1 },
     openPositions: [{ mint: 'MintOpen111111111111111111111111111111111', tier: 'awal5', openedAt: Date.now() - 10000, sizeSol: 0.1, ageSec: 10, exitInSec: 23, entryMcSol: 100, currentMcSol: 98, unrealizedNetPct: -2, unrealizedPnlSol: -0.002 }],
@@ -49,7 +49,7 @@ assert.match(html, /\/api\/state\?t=/);
 assert.match(html, /Pengungkapan risiko/);
 assert.match(html, /Kesiapan live \(dormant\)/);
 assert.match(html, /Perbandingan filter \(shadow paper\)/);
-assert.match(html, /Exit 20s \(shadow\)/);
+assert.match(html, /Exit 20s \(utama\)/);
 assert.match(html, /WR 20s/);
 assert.match(html, /filtercmp/);
 assert.match(html, /Perbandingan trigger/);
@@ -58,11 +58,11 @@ assert.match(html, /tertolak spike momentum/);
 assert.match(html, /triggercmp/);
 assert.match(html, /Perbandingan bundle block-0 \(shadow\)/);
 assert.match(html, /bundlecmp/);
-assert.match(html, /order utama tidak berubah/);
+assert.match(html, /bundle TIDAK ditolak/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.match(html, /<details>/);
-assert.match(html, /PnL sinyal 33s/);
+assert.match(html, /PnL sinyal 20s/);
 assert.match(html, /Saldo paper/);
 assert.match(html, /Posisi &amp; trade terakhir \(order paper\)/);
 assert.match(html, /Posisi terbuka/);

@@ -102,7 +102,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
 {
   const logs = [];
   const eng = new LiveEngine({
-    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 33 },
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 },
     env: {}, log: r => logs.push(r), enrichmentEnabled: false,
   });
   const mint = 'MintBurst1111111111111111111111111111111';
@@ -119,7 +119,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
     'MC entry & MC sekarang posisi terbuka (harga x supply 1 miliar)');
   ok(openSt.paperBalance.startSol === 0.5 && openSt.paperBalance.balanceSol === 0.5
     && openSt.paperBalance.openExposureSol === 0.1, 'saldo paper mulai modal acuan 0,5, exposure terbuka 0,1');
-  const pos = eng.positions.get(mint); pos.openedAt -= 34000;
+  const pos = eng.positions.get(mint); pos.openedAt -= 21000;
   eng.onTrade({ mint, owner: 'x', side: 'buy', sol: 1, priceSol: 1.1e-7 });
   await new Promise(r => setTimeout(r, 10));
   ok(eng.stats.exits === 1, 'exit time tertutup');
@@ -183,21 +183,45 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   const logs = [];
   const badReport = { ...report, creatorBalance: 2.6e14 }; // dev 26%
   const eng = new LiveEngine({
-    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 33 }, env: {},
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 }, env: {},
     log: r => logs.push(r),
     fetchFn: async () => ({ ok: true, json: async () => badReport }),
   });
   const mint = 'MintDitolak1111111111111111111111111111';
   for (let i = 0; i < 10; i++)
     eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
+  eng.prefetch(mint); // pra-hitung di latar, entry tidak menunggu
+  await new Promise(r => setTimeout(r, 10));
+  ok(eng.stats.prefetchDone === 1 && eng.enrichCache.has(mint), 'prefetch RugCheck mengisi cache');
   await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(eng.stats.filterReject === 1 && eng.stats.orders === 0, 'ditolak dev, tidak order');
   ok(eng.filterCompare.pending.size === 1, 'kandidat ditolak masuk shadow');
-  for (const c of eng.filterCompare.pending.values()) c.openedAt -= 34000;
+  for (const c of eng.filterCompare.pending.values()) c.openedAt -= 21000;
   eng.onTrade({ mint, owner: 'x', side: 'buy', sol: 1, priceSol: 1.2e-7 });
   const cmp = logs.find(l => l.event === 'filter_compare_exit');
   ok(cmp && cmp.decision === 'ditolak_filter' && Math.abs(cmp.netPct - 17) < 0.01, 'hasil shadow kandidat ditolak tercatat +17%');
   const st = eng.state().filterCompare;
   ok(st.buckets.find(b => b.key === 'alasan:dev').expectancyNetPct === 17, 'Mini App state: expectancy alasan dev');
+}
+// Filter non-blocking: RugCheck menggantung tidak menahan entry paper,
+// entry pada harga sinyal, exit 20; bundle besar tidak ditolak.
+{
+  const logs = [];
+  const eng = new LiveEngine({
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20 }, env: {},
+    log: r => logs.push(r),
+    fetchFn: () => new Promise(() => {}), // tidak pernah selesai
+  });
+  const mint = 'MintNonBlock111111111111111111111111111';
+  for (let i = 0; i < 10; i++)
+    eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1.2e-7 });
+  const t0 = Date.now();
+  await eng.onSignal('awal5', { mint, at: t0, entryPriceSol: 1e-7, mcSol: 100,
+    bundle: { measured: true, bundlePct: 35 } });
+  ok(eng.stats.orders === 1 && eng.stats.filterCacheMiss === 1, 'cache miss paper tetap order, tidak menunggu RugCheck');
+  const open = logs.find(l => l.event === 'order_open');
+  ok(open.entryPriceSol === 1e-7 && open.decisionDelayMs < 1000 && open.filterNonBlocking === true,
+    'entry harga sinyal, delay keputusan ~0, bundle 35% tidak ditolak');
+  ok(eng.positions.get(mint).openedAt === t0, 'exit dihitung dari waktu sinyal');
 }
 console.log(`live.test PASS ${n} check`);

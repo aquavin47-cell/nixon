@@ -5,7 +5,7 @@
 // Streaming logsSubscribe pump.fun real-time (default), deteksi burst
 // buy sub-menit, hanya tier awal5 (live-readiness), konfirmasi aktivitas
 // berlanjut anti-stale sebelum sinyal diterbitkan dari stream yang sama, paper exit
-// 20 (shadow)/33/60 detik, biaya pulang-pergi 3% (config).
+// 20 (utama)/33/60 detik, biaya pulang-pergi 3% (config).
 // Pump.fun: event trade didekode langsung dari log (tanpa fetch/429).
 // PumpSwap fetch OPSIONAL (default mati demi CPU ringan): aktifkan
 // BURST_PUMPSWAP_FETCH=1 di .env VPS. Bila aktif, fetch getTransaction
@@ -41,7 +41,7 @@ const append = (file, obj) => fs.appendFileSync(path.join(dataDir, file), JSON.s
 // shadow 2026-12-12: shadow +0,18% n=466 vs utama -1,51% n=582,
 // spike tertolak -8,28%; belum signifikan, tetap paper).
 const TIERS = [
-  { name: 'awal5', cfg: cfg.burst_early_tier || { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 } },
+  { name: 'awal5', cfg: cfg.burst_early_tier || { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minUniqueBuyers: 3, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 } },
 ];
 const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
@@ -94,6 +94,13 @@ async function notify(text) {
 function processTrade(trade, receivedAt = Date.now()) {
   stats.trades++; stats.lastTradeAt = Date.now();
   live.onTrade(trade);
+  // Pra-hitung RugCheck di latar untuk mint aktif dalam band MC
+  // awal5, supaya cache siap sebelum sinyal; tidak memblokir entry,
+  // antrean/konkurensi dibatasi di LiveEngine.
+  if (trade.side === 'buy' && trade.priceSol) {
+    const mc = trade.priceSol * 1e9;
+    if (mc >= 30 && mc <= 300) live.prefetch(trade.mint);
+  }
   const now = Date.now();
   bundleTracker.onTrade(trade, now); // shadow saja, dedupe signature di dalam
   for (const t of tiers) {
@@ -107,7 +114,7 @@ function processTrade(trade, receivedAt = Date.now()) {
       t.signals++;
       if (t.mints.size >= 10000) { t.uniqueBase += t.mints.size; t.mints.clear(); } // cap RAM; uniqueMints aproksimasi sesudah cap
       t.mints.add(sig.mint); t.lastSignalAt = now;
-      sig.bundle = bundleTracker.lookup(sig.mint, now); // label shadow, bukan syarat order
+      sig.bundle = bundleTracker.lookup(sig.mint, now); // label saja, bundle TIDAK ditolak (eliminasi 2026-12-12: >10% +1,21% vs <=10% -2,56%)
       const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, triggerAt: sig.triggerAt, continuation: sig.continuation, triggerMetrics: sig.triggerMetrics, bundle: sig.bundle, features: sig.features, latencyMs: now - receivedAt };
       append('burst-signals.jsonl', rec);
       recentSignals.unshift(rec); recentSignals.length = Math.min(recentSignals.length, 20);
@@ -308,19 +315,19 @@ if (DEMO) {
   }
   const arc = tiers[0];
   if (tiers.length !== 1 || arc.name !== 'awal5' || arc.signals !== 1) { console.error('DEMO FAIL sinyal awal5', tiers.map(t=>t.name), arc.signals); process.exit(1); }
-  for (const t of tiers) for (const p of t.book.open) p.openedAt -= 34000;
+  for (const t of tiers) for (const p of t.book.open) p.openedAt -= 21000;
   processTrade({ mint, owner: 'buyerX', side: 'buy', sol: 1.1, tokens: 1e7, priceSol: 1.1e-7, signature: 'demoX' });
-  const ex = arc.book.done[0]?.exits?.[33] || arc.book.open[0]?.exits?.[33];
+  const ex = arc.book.done[0]?.exits?.[20] || arc.book.open[0]?.exits?.[20];
   if (!ex || Math.abs(ex.netPct - 7) > 0.01) { console.error('DEMO FAIL exit', ex); process.exit(1); }
   const bc = arc.book.bundleCompareStats();
   if (bc.buckets.find(b=>b.key==='bundle_tidak_terukur')?.n !== 1 || bc.coverage !== 0) { console.error('DEMO FAIL bundleCompare', bc); process.exit(1); }
   const tc = arc.book.triggerCompareStats();
   if (tc.buckets.find(b=>b.key==='utama')?.n !== 1 || tc.buckets.find(b=>b.key==='keduanya')?.signals !== 1) { console.error('DEMO FAIL triggerCompare', tc); process.exit(1); }
-  console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit33 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
+  console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit20 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, shadow bundle block-0<=${cfg.burst_bundle_shadow?.maxBundlePct ?? 10}% supply/${cfg.burst_bundle_shadow?.windowSec ?? 1}dtk (order utama tidak berubah), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 utama/order, 33/60 pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache tidak memblokir entry, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

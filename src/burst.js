@@ -1,5 +1,5 @@
-// Detektor burst buy sub-menit + paper exit 20 (shadow)/33/60 detik.
-// Exit 20 hanya pembanding paper; exit order/live tetap 33 detik.
+// Detektor burst buy sub-menit + paper exit 20 (utama)/33/60 detik.
+// Versi tes eliminasi 2026-12-12: exit order 20 detik; 33/60 pembanding.
 // Varian TP/SL shadow dinilai dari stream yang sama (bukan aturan utama)
 // supaya pilihan TP/SL vs time-exit diputuskan dari data, bukan tebakan.
 export class BurstDetector {
@@ -33,7 +33,7 @@ export class BurstDetector {
     this.lastSignal = new Map();
     // Pencatatan terkontrol kandidat yang tertolak filter umur/MC,
     // supaya tier shadow bisa dibandingkan adil dgn 4 tier lama.
-    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 0, rejectedMomentum: 0, pendingContinuation: 0 };
+    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 0, rejectedMomentum: 0, rejectedUniqueBuyers: 0, pendingContinuation: 0 };
     this.lastRejectCount = new Map();
     this.pending = new Map(); // mint -> kandidat menunggu konfirmasi aktivitas
   }
@@ -125,6 +125,15 @@ export class BurstDetector {
         this.filterStats.rejectedMomentum++;
         return null;
       }
+      // Buyer unik >=3 syarat trigger utama (eliminasi 2026-12-12:
+      // +1,08% n=914 vs <3 -3,00% n=133, exit 33). Dinilai jendela
+      // konfirmasi yang sama dengan metrik shadow sebelumnya.
+      if (this.cfg.minUniqueBuyers != null && !(confirmWindow.uniqueBuyers >= this.cfg.minUniqueBuyers)) {
+        this.pending.delete(t.mint);
+        this.filterStats.pendingContinuation = this.pending.size;
+        this.filterStats.rejectedUniqueBuyers++;
+        return null;
+      }
       this.pending.delete(t.mint);
       this.filterStats.pendingContinuation = this.pending.size;
       this.filterStats.accepted++;
@@ -177,6 +186,10 @@ export class BurstDetector {
       this.filterStats.rejectedMomentum++;
       return null;
     }
+    if (!(this.cfg.continuationSec > 0) && this.cfg.minUniqueBuyers != null && !(w.uniqueBuyers >= this.cfg.minUniqueBuyers)) {
+      this.filterStats.rejectedUniqueBuyers++;
+      return null;
+    }
     this.lastSignal.set(t.mint, now);
     if (!(this.cfg.continuationSec > 0)) {
       this.filterStats.accepted++;
@@ -215,13 +228,13 @@ export class PaperBook {
       maxDone: 2000, curveMaxPoints: 300,
       // Pembanding trigger awal5: momentum <=15% kini syarat utama
       // detector; buyer unik tetap shadow. Dinilai exit 33dtk.
-      triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 33 },
+      triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 20 },
       // Shadow bundle block-0 ala trench.bot: persen supply dibeli
       // detik pertama sesudah create. Ambang <=10% pilihan asisten
       // (sampel live 2026-12-12, 28 create: median 0,65%, p90
       // ~10,25%, >20% hanya 2) — bukan ambang resmi trench.bot.
       // Hanya label pembanding; order utama tidak berubah.
-      bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 33 },
+      bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 20 },
       ...cfg,
     };
     this.open = [];
@@ -321,14 +334,14 @@ export class PaperBook {
   }
   _recordTriggerCompare(pos, e) {
     if (e.kind !== 'time') return;
-    if (e.sec === (this.cfg.triggerShadow?.exitSec ?? 33)) for (const g of pos.triggerGroups || ['utama']) {
+    if (e.sec === (this.cfg.triggerShadow?.exitSec ?? 20)) for (const g of pos.triggerGroups || ['utama']) {
       const a = this.triggerCompare[g]; if (!a) continue;
       a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
       if (e.netPct > 0) a.wins++;
       if (e.stale) a.stale++;
     }
     // Shadow bundle dinilai pada exit yang sama (33dtk).
-    if (e.sec !== (this.cfg.bundleShadow?.exitSec ?? 33)) return;
+    if (e.sec !== (this.cfg.bundleShadow?.exitSec ?? 20)) return;
     for (const g of pos.bundleGroups || ['bundle_tidak_terukur']) {
       const a = this.bundleCompare[g]; if (!a) continue;
       a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
@@ -339,15 +352,15 @@ export class PaperBook {
   triggerCompareStats() {
     const cfg = this.cfg.triggerShadow || {};
     const labels = {
-      utama: `Utama awal5 (momentum ≤${cfg.maxMomentumPct ?? 15}%)`,
+      utama: `Utama awal5 (momentum ≤${cfg.maxMomentumPct ?? 15}% + buyer unik ≥${cfg.minUniqueBuyers ?? 3})`,
       momentum_belum_ekstrem: `Momentum ≤${cfg.maxMomentumPct ?? 15}% (utama)`,
       spike_ditolak: `Spike >${cfg.maxMomentumPct ?? 15}% (tertolak utama)`,
-      buyer_unik_cukup: `Shadow buyer unik ≥${cfg.minUniqueBuyers ?? 3}`,
-      buyer_unik_kurang: `Buyer unik <${cfg.minUniqueBuyers ?? 3} (tertolak shadow)`,
-      keduanya: 'Utama + shadow buyer unik',
+      buyer_unik_cukup: `Buyer unik ≥${cfg.minUniqueBuyers ?? 3} (utama)`,
+      buyer_unik_kurang: `Buyer unik <${cfg.minUniqueBuyers ?? 3} (tertolak utama)`,
+      keduanya: 'Utama (momentum + buyer unik)',
     };
     return {
-      exitSec: cfg.exitSec ?? 33,
+      exitSec: cfg.exitSec ?? 20,
       maxMomentumPct: cfg.maxMomentumPct ?? 15,
       minUniqueBuyers: cfg.minUniqueBuyers ?? 3,
       buckets: Object.entries(this.triggerCompare).map(([key, a]) => {
@@ -365,15 +378,15 @@ export class PaperBook {
     const cfg = this.cfg.bundleShadow || {};
     const maxPct = cfg.maxBundlePct ?? 10;
     const labels = {
-      lolos_bundle: `Shadow lolos bundle ≤${maxPct}% supply/1dtk`,
-      ditolak_bundle: `Shadow ditolak bundle >${maxPct}% supply/1dtk`,
-      bundle_ekstrem: 'Bundle ekstrem >20% (subset ditolak)',
+      lolos_bundle: `Bundle ≤${maxPct}% supply/1dtk (label, tidak ditolak)`,
+      ditolak_bundle: `Bundle >${maxPct}% supply/1dtk (label, tidak ditolak)`,
+      bundle_ekstrem: 'Bundle ekstrem >20% (subset, tidak ditolak)',
       bundle_tidak_terukur: 'Bundle tidak terukur (create tak teramati)',
     };
     const measuredSignals = this.bundleCompare.lolos_bundle.signals + this.bundleCompare.ditolak_bundle.signals;
     const totalSignals = measuredSignals + this.bundleCompare.bundle_tidak_terukur.signals;
     return {
-      exitSec: cfg.exitSec ?? 33,
+      exitSec: cfg.exitSec ?? 20,
       maxBundlePct: maxPct,
       windowSec: cfg.windowSec ?? 1,
       measuredSignals, totalSignals,

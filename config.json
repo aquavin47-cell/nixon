@@ -55,12 +55,13 @@
     "minObservedAgeSec": 60,
     "minMcSol": 30,
     "maxMcSol": 300,
-    "maxMomentumPct": 15
+    "maxMomentumPct": 15,
+    "minUniqueBuyers": 3
   },
   "burst_live": {
     "tier": "awal5",
     "sizeSol": 0.1,
-    "exitSec": 33,
+    "exitSec": 20,
     "tpPct": null,
     "slPct": null,
     "roundTripCostPct": 3,
@@ -91,7 +92,10 @@
       "route": "pumpportal",
       "slippagePct": 15,
       "priorityFeeSol": 0.0005
-    }
+    },
+    "filterNonBlocking": true,
+    "prefetchMaxInFlight": 2,
+    "prefetchMaxQueue": 100
   },
   "burst_continuation": {
     "continuationSec": 3,
@@ -110,12 +114,12 @@
   "burst_trigger_shadow": {
     "maxMomentumPct": 15,
     "minUniqueBuyers": 3,
-    "exitSec": 33
+    "exitSec": 20
   },
   "burst_bundle_shadow": {
     "maxBundlePct": 10,
     "windowSec": 1,
-    "exitSec": 33,
+    "exitSec": 20,
     "keepSec": 7200,
     "maxTracked": 10000
   },

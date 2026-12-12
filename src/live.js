@@ -346,7 +346,7 @@ const COMPARE_LABELS = {
 };
 export class FilterComparison {
   constructor(cfg = {}, onClose = () => {}) {
-    this.cfg = { exitSec: 33, sizeSol: 0.1, roundTripCostPct: 3,
+    this.cfg = { exitSec: 20, sizeSol: 0.1, roundTripCostPct: 3,
       maxPending: 500, exitGraceSec: 10, stalePriceAgeSec: 10, ...cfg };
     this.onClose = onClose;
     this.pending = new Map(); // id -> kandidat shadow (kecil, terbatas)
@@ -453,7 +453,12 @@ export class FilterComparison {
 export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
-      tier: 'awal5', sizeSol: 0.1, exitSec: 33, tpPct: null, slPct: null,
+      tier: 'awal5', sizeSol: 0.1, exitSec: 20, tpPct: null, slPct: null,
+      // Versi tes eliminasi 2026-12-12: filter RugCheck pra-hitung/
+      // cache, TIDAK memblokir entry (gap harga sinyal->keputusan
+      // -2,68pp sesi 4,71 jam). Cache miss paper = unverified jalan
+      // berlabel; live tetap fail-closed ditolak.
+      filterNonBlocking: true, prefetchMaxInFlight: 2, prefetchMaxQueue: 100,
       // Modal acuan saldo paper order (sama dengan acuan risk guard
       // 0,5 SOL); hanya akuntansi tampilan, bukan syarat order.
       paperStartBalanceSol: 0.5,
@@ -470,7 +475,8 @@ export class LiveEngine {
     this.closedTrades = []; // maks 20 trade order terakhir sesi ini
     this.realizedPnlSol = 0; // PnL order tertutup sesi ini (bukan harian)
     this.enrichCache = new Map();
-    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0 };
+    this.prefetchInFlight = new Set(); this.prefetchQueue = [];
+    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0 };
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
@@ -533,6 +539,37 @@ export class LiveEngine {
     this.enrichCache.set(mint, { at: Date.now(), value });
     return value;
   }
+  // Pra-hitung RugCheck di latar (tidak pernah ditunggu entry):
+  // antrean + konkurensi dibatasi supaya tidak menghajar API publik.
+  prefetch(mint) {
+    if (!this.enrichmentEnabled || !mint) return false;
+    const c = this.enrichCache.get(mint);
+    if (c && Date.now() - c.at < this.cfg.enrichCacheSec * 1000) return false;
+    if (this.prefetchInFlight.has(mint) || this.prefetchQueue.includes(mint)) return false;
+    if (this.prefetchQueue.length >= (this.cfg.prefetchMaxQueue ?? 100)) { this.stats.prefetchDropped++; return false; }
+    this.prefetchQueue.push(mint);
+    this._pumpPrefetch();
+    return true;
+  }
+  _pumpPrefetch() {
+    while (this.prefetchInFlight.size < (this.cfg.prefetchMaxInFlight ?? 2) && this.prefetchQueue.length) {
+      const mint = this.prefetchQueue.shift();
+      this.prefetchInFlight.add(mint); this.stats.prefetchStarted++;
+      this._enrich(mint).catch(() => null).finally(() => {
+        this.prefetchInFlight.delete(mint); this.stats.prefetchDone++;
+        this._pumpPrefetch();
+      });
+    }
+  }
+  // Nilai cache segar saja, sinkron: keputusan entry tidak menunggu
+  // jaringan. Miss memicu prefetch untuk sinyal berikutnya.
+  _enrichCached(mint) {
+    const c = this.enrichCache.get(mint);
+    if (c && Date.now() - c.at < this.cfg.enrichCacheSec * 1000) { this.stats.filterCacheHit++; return c.value; }
+    this.stats.filterCacheMiss++;
+    this.prefetch(mint);
+    return null;
+  }
   _err(stage, mint, e) {
     this.stats.errors++;
     this._rec('error', { stage, mint, error: String(e.message || e).slice(0, 300) });
@@ -541,11 +578,14 @@ export class LiveEngine {
     if (tierName !== this.cfg.tier) return null;
     this.stats.candidates++;
     const t0 = Date.now();
-    const enrich = await this._enrich(sig.mint);
+    // Non-blocking (default versi tes): pakai cache pra-hitung saja,
+    // entry pada harga sinyal. Mode lama hanya bila config mematikan.
+    const enrich = this.cfg.filterNonBlocking ? this._enrichCached(sig.mint) : await this._enrich(sig.mint);
     const verdict = evaluateFilters(enrich, this._streamStats(sig.mint, sig.mcSol), this.cfg.filters);
     const base = { tier: tierName, mint: sig.mint, decisionDelayMs: Date.now() - t0,
-      filter: verdict, entryPriceSol: this.stream.get(sig.mint)?.lastPriceSol || sig.entryPriceSol };
-    const compare = this.filterCompare.start({ mint: sig.mint,
+      filterNonBlocking: !!this.cfg.filterNonBlocking,
+      filter: verdict, entryPriceSol: sig.entryPriceSol || this.stream.get(sig.mint)?.lastPriceSol };
+    const compare = this.filterCompare.start({ mint: sig.mint, at: sig.at || Date.now(),
       entryPriceSol: base.entryPriceSol, pass: verdict.pass,
       reasons: verdict.reasons, unverified: verdict.unverified });
     if (!verdict.pass) {
@@ -569,7 +609,7 @@ export class LiveEngine {
     this.stats.orders++;
     if (compare) compare.ordered = true;
     this.risk.recordOpen(sig.mint, this.cfg.sizeSol);
-    const pos = { mint: sig.mint, tier: tierName, openedAt: Date.now(),
+    const pos = { mint: sig.mint, tier: tierName, openedAt: sig.at || Date.now(),
       entryPriceSol: base.entryPriceSol, entryMcSol: mcSolFromPrice(base.entryPriceSol),
       sizeSol: this.cfg.sizeSol, order };
     this.positions.set(sig.mint, pos);

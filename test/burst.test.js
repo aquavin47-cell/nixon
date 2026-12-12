@@ -36,7 +36,7 @@ ok(sig2 === null, 'buy share rendah tidak sinyal');
 const book = new PaperBook({ roundTripCostPct: 3 });
 book.openSignal({ mint: 'M', at: 0, entryPriceSol: 1e-6 });
 const ex1 = book.onTrade({ mint: 'M', priceSol: 1.1e-6 }, 34000).filter(e => e.kind === 'time');
-ok(ex1.length === 2 && ex1.some(e => e.sec === 20) && ex1.some(e => e.sec === 33 && Math.abs(e.netPct - 7) < 0.01), 'exit 20 shadow + 33 net');
+ok(ex1.length === 2 && ex1.some(e => e.sec === 20) && ex1.some(e => e.sec === 33 && Math.abs(e.netPct - 7) < 0.01), 'exit 20 utama + 33 pembanding net');
 ok(book.stats().exit20s.n === 1, 'stats exit20 tampil sebelum posisi selesai');
 const ex2 = book.onTrade({ mint: 'M', priceSol: 0.9e-6 }, 61000).filter(e => e.kind === 'time');
 ok(ex2.length === 1 && ex2[0].sec === 60 && ex2[0].netPct < 0, 'exit 60 rugi');
@@ -70,7 +70,7 @@ ok(ql.maxQueue === 200 && ql.maxInFlight === 8 && ql.staleMs === 4000, 'antrean 
 const qd = queueLimits({});
 ok(qd.maxQueue === 100 && qd.maxInFlight === 4 && qd.staleMs === 2000, 'antrean default ketat');
 // Tier shadow awal 5 dtk + filter umur/MC
-const earlyCfg = { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 };
+const earlyCfg = { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minUniqueBuyers: 3, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 };
 const de = new BurstDetector(earlyCfg);
 // token baru terlihat: burst 5dtk tertolak umur
 let esig = null;
@@ -140,7 +140,15 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   for (let i = 0; i < 6; i++) csig3 = calm.add({ mint: 'CA', owner: 'u'+i, side: 'buy', sol: 0.6, priceSol: (1 + i*0.02)*1e-7 }, 70000 + i*500) || csig3;
   ok(csig3 && csig3.triggerMetrics.momentumPct <= 15 && calm.filterStats.rejectedMomentum === 0, 'momentum utama: <=15% lolos');
 }
-// Pembanding trigger: momentum utama + buyer unik shadow
+// Buyer unik >=3 syarat utama: burst 1-2 buyer ditolak
+{
+  const du = new BurstDetector(earlyCfg);
+  du.add({ mint: 'UB', owner: 'a', side: 'sell', sol: 0.1, priceSol: 1e-7 }, 0);
+  let usig = null;
+  for (let i = 0; i < 6; i++) usig = du.add({ mint: 'UB', owner: 'same'+(i%2), side: 'buy', sol: 0.6, priceSol: 1e-7 }, 70000 + i*500) || usig;
+  ok(usig === null && du.filterStats.rejectedUniqueBuyers === 1 && du.filterStats.accepted === 0, 'buyer unik <3 ditolak sebelum sinyal');
+}
+// Pembanding trigger: momentum + buyer unik utama, dinilai exit 20
 {
   const b = new PaperBook({ roundTripCostPct: 3 });
   const mk = (mint, momentumPct, uniqueBuyers, exitPrice) => {
@@ -155,7 +163,7 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   ok(by('utama').signals === 3 && by('utama').n === 3 && Math.abs(by('utama').expectancyNetPct - (-3)) < 0.01, 'triggerCompare utama semua sinyal');
   ok(by('momentum_belum_ekstrem').n === 2 && Math.abs(by('momentum_belum_ekstrem').expectancyNetPct - 2) < 0.01, 'momentum <=15% expectancy');
   ok(by('spike_ditolak').n === 1 && by('spike_ditolak').expectancyNetPct === -13, 'spike >15% kelompok tertolak');
-  ok(by('buyer_unik_cukup').n === 1 && by('buyer_unik_cukup').expectancyNetPct === 7, 'shadow buyer unik >=3');
+  ok(by('buyer_unik_cukup').n === 1 && by('buyer_unik_cukup').expectancyNetPct === 7 && tc.exitSec === 20, 'buyer unik >=3 utama, compare exit 20');
   ok(by('buyer_unik_kurang').n === 2 && by('keduanya').signals === 1 && by('keduanya').n === 1, 'buyer kurang + keduanya');
   ok(by('utama').seNetPct != null && !('nets' in b.triggerCompare.utama), 'agregat hemat RAM tanpa nets');
   // momentum jendela dari detector features

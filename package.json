@@ -1,5 +1,5 @@
 {
-  "description": "nixon: bot burst streaming pump.fun, kalibrasi ambang + kesiapan live dormant (paper default, DRY_RUN).",
+  "description": "nixon versi tes eliminasi: burst awal5 buyer unik>=3, exit 20, bundle tidak ditolak, filter cache non-blocking (paper default, DRY_RUN).",
   "engines": {
     "node": ">=22"
   },
@@ -12,5 +12,5 @@
     "test": "node test/burst.test.js && node test/bundle.test.js && node test/live.test.js && node test/pumpswap.test.js && node test/miniapp.test.js && node test/miniapp-state.test.js && node src/index.js --demo"
   },
   "type": "module",
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

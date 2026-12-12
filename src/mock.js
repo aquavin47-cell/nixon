@@ -1,2 +1,2 @@
-// Stub kosong: play lama dihapus 2026-12-11, nixon kini bot burst streaming (src/index.js + src/burst*.js). Snapshot push tidak bisa menghapus file.
+// Stub kosong: data/play lama dihapus 2026-12-12, repo kini hanya versi tes eliminasi nixon (src/index.js + src/burst*.js + src/live.js). Snapshot push tidak bisa menghapus file.
 export {};
