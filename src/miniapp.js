@@ -5,29 +5,38 @@ export function renderMiniApp(state) {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NIXON Burst — Paper Dashboard</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#1d3a2a,transparent),#0a0f0d;color:#e8f0ea}
-.wrap{max-width:980px;margin:auto;padding:20px 16px 40px}
-@media(min-width:1024px){.wrap{max-width:1440px;padding:32px 40px 56px}.hero{padding:40px 44px}.sub{max-width:860px;font-size:17px}.grid{grid-template-columns:repeat(4,1fr)}.tiers{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}h2{font-size:24px;margin:36px 0 14px}th,td{padding:13px 14px;font-size:15px}.sig{font-size:15px}}
+:root{--ink:#17233b;--muted:#5b6b82;--teal:#0e9f8a;--violet:#6c5ce7;--coral:#f2604c;--amber:#f5a623;--sky:#2f80ed;--line:#e3e9f4}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);background:radial-gradient(900px 480px at 90% -10%,#ffe9c9,transparent),radial-gradient(800px 460px at -10% 0%,#d9f4ec,transparent),linear-gradient(180deg,#f6f8fd,#eef3fb)}
+.wrap{max-width:980px;margin:auto;padding:20px 16px 44px}
+@media(min-width:1024px){.wrap{max-width:1440px;padding:32px 40px 56px}.hero{padding:42px 46px}.sub{max-width:860px;font-size:17px}.grid{grid-template-columns:repeat(4,1fr)}.tiers{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}h2{font-size:24px;margin:36px 0 14px}th,td{padding:13px 14px;font-size:15px}.sig{font-size:15px}}
 @media(min-width:1600px){.wrap{max-width:1680px}.tiers{grid-template-columns:repeat(5,1fr)}}
-.hero{padding:28px 22px;border:1px solid #234034;border-radius:24px;background:linear-gradient(135deg,rgba(20,40,30,.92),rgba(10,18,14,.92));box-shadow:0 20px 60px rgba(0,0,0,.35)}
-.eyebrow{letter-spacing:.22em;font-size:11px;color:#7ee2a8;text-transform:uppercase}
-h1{margin:8px 0 6px;font-size:clamp(32px,7vw,56px);line-height:1}h1 span{color:#7ee2a8}
-.sub{color:#b7c8bc;max-width:680px;line-height:1.55}
-.badge{display:inline-block;padding:6px 10px;border:1px solid #7ee2a8;border-radius:999px;color:#7ee2a8;font-size:12px;margin-top:12px}
+.hero{position:relative;overflow:hidden;padding:30px 24px;border-radius:28px;color:#fff;background:linear-gradient(120deg,#27356e 0%,#6c5ce7 48%,#0e9f8a 100%);box-shadow:0 24px 50px rgba(60,70,160,.28)}
+.hero:after{content:"";position:absolute;right:-70px;top:-90px;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle,rgba(255,209,102,.85),rgba(255,209,102,0) 68%)}
+.hero>*{position:relative;z-index:1}
+.eyebrow{letter-spacing:.22em;font-size:11px;font-weight:700;color:#ffe1a3;text-transform:uppercase}
+h1{margin:8px 0 6px;font-size:clamp(34px,7vw,58px);line-height:1;letter-spacing:-.02em}h1 span{color:#ffd166}
+.sub{color:#e6ebff;max-width:680px;line-height:1.6}
+.badge{display:inline-block;padding:8px 14px;border-radius:999px;background:#ffd166;color:#5c3d00;font-size:13px;font-weight:800;margin-top:14px;box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.hero .s{color:#dbe4ff}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}
-.card{background:#101914;border:1px solid #22362b;border-radius:18px;padding:16px}
-.k{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#8fa89a}.v{font-size:26px;font-weight:750;margin-top:6px}.s{color:#9db3a6;font-size:13px;margin-top:4px;line-height:1.45}
-h2{margin:28px 0 12px;font-size:20px}.tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
-.tier h3{margin:0 0 4px;font-size:18px;text-transform:capitalize}.pos{color:#7ee2a8}.neg{color:#ff8f8f}.muted{color:#8fa89a}
-table{width:100%;border-collapse:collapse;overflow:hidden;border-radius:16px;background:#101914}
-th,td{padding:11px 10px;text-align:right;border-bottom:1px solid #22362b;font-size:14px}th:first-child,td:first-child{text-align:left}th{color:#8fa89a;font-size:11px;letter-spacing:.1em;text-transform:uppercase}
-.scroll{overflow-x:auto;border:1px solid #22362b;border-radius:16px}
-.sig{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #22362b;font-size:14px}
-.mint{font-family:ui-monospace,monospace;word-break:break-all}.pill{white-space:nowrap;color:#7ee2a8;border:1px solid #2c5c40;padding:3px 8px;border-radius:999px;height:fit-content}
-.note{margin-top:22px;padding:16px;border:1px solid #5c4a2c;background:#1a160d;border-radius:16px;color:#e6d3a3;line-height:1.55;font-size:14px}
-.live{color:#7ee2a8}.live:before{content:"● ";animation:pulse 1.6s infinite}@keyframes pulse{50%{opacity:.25}}
+.card{background:#fff;border:1px solid var(--line);border-top:4px solid var(--teal);border-radius:20px;padding:16px;box-shadow:0 10px 26px rgba(35,50,90,.08)}
+.grid .card:nth-child(4n+2){border-top-color:var(--violet)}.grid .card:nth-child(4n+3){border-top-color:var(--amber)}.grid .card:nth-child(4n+4){border-top-color:var(--coral)}
+.k{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:700}.v{font-size:27px;font-weight:800;margin-top:6px;color:var(--ink)}.s{color:var(--muted);font-size:13px;margin-top:4px;line-height:1.5}
+h2{margin:30px 0 12px;font-size:20px;color:var(--ink)}h2:before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:9px;background:linear-gradient(135deg,var(--violet),var(--teal))}
+.tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.tier{border-top-color:var(--violet)}.tier h3{margin:0 0 4px;font-size:19px;text-transform:capitalize;color:#27356e}
+.pos{color:#07856f;font-weight:700}.neg{color:#d64533;font-weight:700}.muted{color:var(--muted)}
+table{width:100%;border-collapse:collapse;background:#fff}
+th,td{padding:11px 10px;text-align:right;border-bottom:1px solid var(--line);font-size:14px}th:first-child,td:first-child{text-align:left}
+th{background:linear-gradient(90deg,#27356e,#3d4f9e);color:#fff;font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+tbody tr:nth-child(even){background:#f4f7fd}tbody tr:hover{background:#eaf6f2}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:18px;box-shadow:0 10px 26px rgba(35,50,90,.08);background:#fff}
+.sig{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.mint{font-family:ui-monospace,monospace;word-break:break-all;color:#27356e}.pill{white-space:nowrap;color:#5a48c9;background:#ece9ff;border:1px solid #cfc6ff;padding:3px 10px;border-radius:999px;height:fit-content;font-weight:700}
+.note{margin-top:24px;padding:16px;border:1px solid #f2cf8b;background:linear-gradient(120deg,#fff6df,#ffedd2);border-radius:18px;color:#6b4a00;line-height:1.6;font-size:14px}
+.live{color:#8ff0d2;font-weight:700}.live:before{content:"● ";animation:pulse 1.6s infinite}@keyframes pulse{50%{opacity:.25}}
 svg{width:100%;height:64px;display:block;margin-top:10px}
-@media(max-width:560px){.wrap{padding:12px 10px 32px}.hero{padding:22px 16px}th,td{padding:9px 7px;font-size:13px}}
+@media(max-width:560px){.wrap{padding:12px 10px 32px}.hero{padding:24px 18px;border-radius:22px}th,td{padding:9px 7px;font-size:13px}.v{font-size:23px}}
 </style></head><body><main class="wrap">
 <section class="hero"><div class="eyebrow">Solana · Pump.fun / PumpSwap · Streaming</div>
 <h1>NIXON <span>BURST</span></h1>
@@ -39,6 +48,8 @@ svg{width:100%;height:64px;display:block;margin-top:10px}
 <h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
 <p class="s">*Ekstrapolasi dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
 <h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
+<h2>Perbandingan filter (shadow paper)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="filtercmp"></tbody></table></div>
+<p class="s" id="filtercmp-note"></p>
 <h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
 <div class="note"><strong>Pengungkapan risiko:</strong> dashboard ini menampilkan simulasi paper untuk kalibrasi strategi. Hasil paper tidak menjamin hasil live. Memecoin sangat volatil; modal live dapat hilang seluruhnya. Angka kecil (n sedikit) belum bukti edge.</div>
 </main>
@@ -53,7 +64,8 @@ function curve(points){
  const ys=points.map(p=>p.pnl),min=Math.min(0,...ys),max=Math.max(0,...ys),rg=(max-min)||1;
  const pts=points.map((p,i)=>((i/(points.length-1))*100)+','+(58-((p.pnl-min)/rg)*52)).join(' ');
  const zero=58-((0-min)/rg)*52,last=ys[ys.length-1];
- return '<svg viewBox="0 0 100 64" preserveAspectRatio="none" aria-label="Kurva PnL paper kumulatif"><line x1="0" x2="100" y1="'+zero+'" y2="'+zero+'" stroke="#33473b"/><polyline fill="none" stroke="'+(last>=0?'#7ee2a8':'#ff8f8f')+'" stroke-width="2" points="'+pts+'"/></svg>';
+ const col=last>=0?'#0e9f8a':'#f2604c';
+ return '<svg viewBox="0 0 100 64" preserveAspectRatio="none" aria-label="Kurva PnL paper kumulatif"><polygon fill="'+col+'" opacity="0.14" points="0,64 '+pts+' 100,64"/><line x1="0" x2="100" y1="'+zero+'" y2="'+zero+'" stroke="#c9d4e8"/><polyline fill="none" stroke="'+col+'" stroke-width="2.4" stroke-linejoin="round" points="'+pts+'"/></svg>';
 }
 function render(){
  const s=state,total=s.tiers.reduce((a,t)=>a+t.signals,0);
@@ -86,6 +98,11 @@ function render(){
   ['Filter',fmt(ST.filterPass,0)+' lolos',fmt(ST.filterReject,0)+' ditolak · '+fmt(ST.unverified,0)+' unverified · '+fmt(ST.candidates,0)+' kandidat'],
   ['Order',fmt(ST.orders,0),fmt(ST.exits,0)+' exit · '+fmt(ST.riskReject,0)+' risk-reject · '+fmt(ST.errors,0)+' error']
  ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
+ const FC=L.filterCompare||{};
+ document.getElementById('filtercmp').innerHTML=(FC.buckets||[]).length?FC.buckets.map(b=>
+  '<tr><td>'+b.label+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
+  :'<tr><td colspan="7">Menunggu kandidat shadow tertutup (exit '+(FC.exitSec||33)+' dtk).</td></tr>';
+ document.getElementById('filtercmp-note').textContent='Hasil paper tiap kandidat awal5 dari harga saat keputusan filter, lolos maupun ditolak, sesudah biaya model; pending '+fmt(FC.pending,0)+' · tertutup '+fmt(FC.closed,0)+(FC.dropped?' · dibuang cap RAM '+fmt(FC.dropped,0):'')+'. Kandidat beralasan ganda dihitung di tiap alasan, jadi baris alasan tumpang tindih — bandingkan expectancy-nya, bukan jumlahnya. n kecil belum bukti.';
  document.getElementById('signals').innerHTML=s.recentSignals.length?s.recentSignals.slice(0,12).map(r=>{
   const w=r.features&&(r.features['w'+(r.windowSec||15)]||r.features.w15)||{};
   return '<div class="sig"><div><div class="mint">'+r.mint+'</div><div class="s">'+new Date(r.at).toLocaleTimeString('id-ID')+' · '+fmt(w.trades,0)+' trade · net buy '+fmt(w.netBuySol,2)+' SOL · buy share '+fmt(w.buyShare,2)+' · buyer unik '+fmt(w.uniqueBuyers,0)+'</div></div><span class="pill">'+r.tier+'</span></div>';

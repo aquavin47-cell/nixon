@@ -6,6 +6,7 @@ import { base58 } from '../src/burst-event.js';
 import {
   parseSecretKey, walletFromEnv, signSerializedTx, liveMode, LIVE_CONFIRM_PHRASE,
   summarizeRugCheck, evaluateFilters, RiskGuard, Executor, LiveEngine,
+  FilterComparison, filterReasonKey,
 } from '../src/live.js';
 
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
@@ -127,5 +128,61 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   eng.enrichCache.set('Sepi111', { at: 0, value: null });
   const c = eng.cleanup(601000);
   ok(!eng.stream.has('Sepi111') && eng.stream.has('Aktif111') && eng.enrichCache.size === 0 && c.removed >= 1, 'cleanup live buang mint sepi + cache kedaluwarsa');
+}
+
+// Perbandingan filter shadow: lolos vs ditolak per alasan, agregat saja
+{
+  ok(filterReasonKey('dev_26.574%>1%') === 'dev', 'normalisasi alasan dev');
+  ok(filterReasonKey('top3_buyer_share_0.982>0.6') === 'top3_buyer_share', 'normalisasi top3');
+  ok(filterReasonKey('holders_rendah_2<30_belum_terindeks') === 'holders_rendah', 'normalisasi holders rendah');
+  const closed = [];
+  const fc = new FilterComparison({ exitSec: 33, sizeSol: 0.1, roundTripCostPct: 3, maxPending: 2 },
+    r => closed.push(r));
+  const t0 = 1000000;
+  const pass = fc.start({ mint: 'Lolos111', at: t0, entryPriceSol: 1e-7, pass: true, unverified: [] });
+  pass.ordered = true;
+  fc.start({ mint: 'Tolak111', at: t0, entryPriceSol: 1e-7, pass: false,
+    reasons: ['dev_26.574%>1%', 'top3_buyer_share_0.982>0.6'], unverified: ['holders_belum_terindeks'] });
+  fc.start({ mint: 'Tolak222', at: t0, entryPriceSol: 1e-7, pass: false, reasons: ['dev_9%>1%'] });
+  ok(fc.pending.size === 2 && fc.dropped === 1, 'pending shadow dibatasi cap RAM, tertua dibuang');
+  // Tolak111 naik +20% (gross) -> net +17; Tolak222 turun -10% -> net -13
+  fc.onTrade({ mint: 'Tolak111', priceSol: 1.2e-7 }, t0 + 34000);
+  fc.onTrade({ mint: 'Tolak222', priceSol: 0.9e-7 }, t0 + 34000);
+  const st = fc.state();
+  const bucket = k => st.buckets.find(b => b.key === k);
+  ok(bucket('ditolak_filter').n === 2 && Math.abs(bucket('ditolak_filter').expectancyNetPct - 2) < 0.01, 'expectancy ditolak = (+17-13)/2');
+  ok(bucket('alasan:dev').n === 2 && bucket('alasan:top3_buyer_share').n === 1, 'agregat per alasan, tumpang tindih');
+  ok(bucket('unverified:holders_belum_terindeks').n === 1, 'agregat unverified per jenis');
+  ok(closed.length === 2 && closed[0].decision === 'ditolak_filter' && closed[0].reasons.length === 2, 'detail tiap kandidat ke log');
+  ok(fc.pending.size === 0 && st.closed === 2, 'pending bersih sesudah exit, tanpa riwayat di RAM');
+  // Stale: tanpa trade sesudah entry, sweep memakai harga terakhir
+  fc.start({ mint: 'Sepi111', at: t0, entryPriceSol: 1e-7, pass: true, unverified: ['rugcheck_tidak_tersedia'] });
+  fc.sweep(t0 + 44000);
+  const st2 = fc.state();
+  ok(st2.buckets.find(b => b.key === 'lolos_unverified').stale === 1, 'shadow stale dilabeli');
+  ok(Math.abs(st2.buckets.find(b => b.key === 'lolos_unverified').expectancyNetPct + 3) < 0.01, 'stale harga entry = net -biaya');
+}
+
+// LiveEngine: kandidat ditolak filter tetap dinilai shadow, tanpa order
+{
+  const logs = [];
+  const badReport = { ...report, creatorBalance: 2.6e14 }; // dev 26%
+  const eng = new LiveEngine({
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 33 }, env: {},
+    log: r => logs.push(r),
+    fetchFn: async () => ({ ok: true, json: async () => badReport }),
+  });
+  const mint = 'MintDitolak1111111111111111111111111111';
+  for (let i = 0; i < 10; i++)
+    eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
+  await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
+  ok(eng.stats.filterReject === 1 && eng.stats.orders === 0, 'ditolak dev, tidak order');
+  ok(eng.filterCompare.pending.size === 1, 'kandidat ditolak masuk shadow');
+  for (const c of eng.filterCompare.pending.values()) c.openedAt -= 34000;
+  eng.onTrade({ mint, owner: 'x', side: 'buy', sol: 1, priceSol: 1.2e-7 });
+  const cmp = logs.find(l => l.event === 'filter_compare_exit');
+  ok(cmp && cmp.decision === 'ditolak_filter' && Math.abs(cmp.netPct - 17) < 0.01, 'hasil shadow kandidat ditolak tercatat +17%');
+  const st = eng.state().filterCompare;
+  ok(st.buckets.find(b => b.key === 'alasan:dev').expectancyNetPct === 17, 'Mini App state: expectancy alasan dev');
 }
 console.log(`live.test PASS ${n} check`);

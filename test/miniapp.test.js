@@ -17,7 +17,11 @@ const state = {
   live: { readiness: { live: false, dryRun: true, route: 'pumpportal', walletConfigured: false },
     tier: 'awal5', sizeSol: 0.1, exitSec: 33,
     risk: { dailyPnlSol: 0, tradesToday: 0, openPositions: 0, killSwitch: false },
-    stats: { candidates: 1, filterPass: 1, filterReject: 0, unverified: 0, orders: 1, exits: 0, riskReject: 0, errors: 0 } },
+    stats: { candidates: 1, filterPass: 1, filterReject: 0, unverified: 0, orders: 1, exits: 0, riskReject: 0, errors: 0 },
+    filterCompare: { exitSec: 33, pending: 1, closed: 2, dropped: 0, buckets: [
+      { key: 'lolos_filter', label: 'Lolos filter', n: 1, wr: 1, expectancyNetPct: 7, seNetPct: null, totalPnlSol: 0.007, stale: 0 },
+      { key: 'alasan:dev', label: 'Ditolak: dev', n: 1, wr: 1, expectancyNetPct: 17, seNetPct: null, totalPnlSol: 0.017, stale: 0 },
+    ] } },
   recentSignals: [{ tier: 'awal5', mint: 'Mint1111111111111111111111111111111111111', at: Date.now(), features: { w15: { trades: 10, netBuySol: 13.8, buyShare: 1, uniqueBuyers: 9 } } }],
 };
 const html = renderMiniApp(state);
@@ -29,6 +33,8 @@ assert.match(html, /Sinyal live terbaru/);
 assert.match(html, /15000/);
 assert.match(html, /Pengungkapan risiko/);
 assert.match(html, /Kesiapan live \(dormant\)/);
+assert.match(html, /Perbandingan filter \(shadow paper\)/);
+assert.match(html, /filtercmp/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.ok(html.length > 5000);

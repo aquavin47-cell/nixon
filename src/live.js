@@ -312,6 +312,134 @@ export class Executor {
   }
 }
 
+
+// ---- Perbandingan filter (shadow paper, hemat RAM) ----
+// Setiap kandidat tier terpilih dinilai hasil paper exitSec dari harga
+// saat keputusan filter, LOLOS maupun DITOLAK, supaya terlihat filter
+// mana membuang pemenang. Di RAM hanya pending terbatas + agregat per
+// kelompok/alasan (tanpa riwayat per kandidat); detail tiap kandidat
+// ditulis ke log disk saat shadow exit tertutup.
+export function filterReasonKey(reason) {
+  const r = String(reason || '');
+  if (r.startsWith('dev_')) return 'dev';
+  if (r.startsWith('top10_')) return 'top10';
+  if (r.startsWith('largest_')) return 'largest';
+  if (r.startsWith('insider_')) return 'insider';
+  if (r.startsWith('score_')) return 'score';
+  if (r.startsWith('top3_buyer_share_')) return 'top3_buyer_share';
+  if (r.startsWith('fee_mc_ratio_')) return 'fee_mc_ratio';
+  if (r.startsWith('holders_rendah_')) return 'holders_rendah';
+  return r.replace(/_[0-9][^_]*$/, '').slice(0, 48) || 'lainnya';
+}
+const COMPARE_LABELS = {
+  semua_kandidat: 'Semua kandidat', lolos_filter: 'Lolos filter',
+  lolos_bersih: 'Lolos bersih', lolos_unverified: 'Lolos unverified',
+  ditolak_filter: 'Ditolak filter', order_dibuka: 'Order dibuka',
+  lolos_tidak_order: 'Lolos, tidak order (risk/error)',
+};
+export class FilterComparison {
+  constructor(cfg = {}, onClose = () => {}) {
+    this.cfg = { exitSec: 33, sizeSol: 0.1, roundTripCostPct: 3,
+      maxPending: 500, exitGraceSec: 10, stalePriceAgeSec: 10, ...cfg };
+    this.onClose = onClose;
+    this.pending = new Map(); // id -> kandidat shadow (kecil, terbatas)
+    this.buckets = new Map(); // key -> agregat saja
+    this.seq = 0; this.dropped = 0; this.invalid = 0; this.closed = 0;
+  }
+  _bucket(key, label) {
+    if (!this.buckets.has(key)) this.buckets.set(key, {
+      key, label: label || COMPARE_LABELS[key] || key,
+      n: 0, wins: 0, sumNet: 0, sumNetSq: 0, sumPnl: 0, stale: 0 });
+    return this.buckets.get(key);
+  }
+  start({ mint, at = Date.now(), entryPriceSol, pass, reasons = [], unverified = [] }) {
+    if (!mint || !(entryPriceSol > 0)) { this.invalid++; return null; }
+    while (this.pending.size >= this.cfg.maxPending) {
+      this.pending.delete(this.pending.keys().next().value); this.dropped++;
+    }
+    const cand = { id: ++this.seq, mint, openedAt: at, entryPriceSol,
+      lastPriceSol: entryPriceSol, lastTradeAt: at,
+      pass: !!pass, reasons: [...reasons], unverified: [...unverified],
+      riskReasons: [], ordered: false, orderError: false };
+    this.pending.set(cand.id, cand);
+    return cand;
+  }
+  _keys(c) {
+    const keys = [['semua_kandidat']];
+    if (c.pass) {
+      keys.push(['lolos_filter']);
+      keys.push([c.unverified.length ? 'lolos_unverified' : 'lolos_bersih']);
+      keys.push([c.ordered ? 'order_dibuka' : 'lolos_tidak_order']);
+    } else keys.push(['ditolak_filter']);
+    for (const r of new Set(c.reasons.map(filterReasonKey)))
+      keys.push([`alasan:${r}`, `Ditolak: ${r}`]);
+    for (const u of new Set(c.unverified.map(filterReasonKey)))
+      keys.push([`unverified:${u}`, `Unverified: ${u}`]);
+    for (const r of new Set(c.riskReasons.map(filterReasonKey)))
+      keys.push([`risk:${r}`, `Risk: ${r}`]);
+    return keys;
+  }
+  _close(cand, priceSol, priceAt, now, reason) {
+    if (!this.pending.delete(cand.id)) return null;
+    const grossPct = (priceSol / cand.entryPriceSol - 1) * 100;
+    const netPct = +(grossPct - this.cfg.roundTripCostPct).toFixed(3);
+    const pnlSol = +(this.cfg.sizeSol * netPct / 100).toFixed(6);
+    const deadline = cand.openedAt + this.cfg.exitSec * 1000;
+    const stale = (deadline - priceAt) / 1000 > this.cfg.stalePriceAgeSec;
+    for (const [key, label] of this._keys(cand)) {
+      const b = this._bucket(key, label);
+      b.n++; b.sumNet += netPct; b.sumNetSq += netPct * netPct;
+      b.sumPnl += pnlSol; if (netPct > 0) b.wins++; if (stale) b.stale++;
+    }
+    this.closed++;
+    const rec = { mint: cand.mint, decision: cand.pass ? 'lolos_filter' : 'ditolak_filter',
+      ordered: cand.ordered, reasons: cand.reasons, unverified: cand.unverified,
+      riskReasons: cand.riskReasons, entryPriceSol: cand.entryPriceSol,
+      exitPriceSol: priceSol, holdSec: +((priceAt - cand.openedAt) / 1000).toFixed(1),
+      exitReason: reason, grossPct: +grossPct.toFixed(3), netPct, pnlSol,
+      sizeSol: this.cfg.sizeSol, stale,
+      pnlModel: 'shadow_paper_decision_price_cost_model_not_actual_fill' };
+    this.onClose(rec);
+    return rec;
+  }
+  onTrade(trade, now = Date.now()) {
+    if (!trade.priceSol) return;
+    for (const cand of [...this.pending.values()]) {
+      if (cand.mint !== trade.mint || now <= cand.openedAt) continue;
+      cand.lastPriceSol = trade.priceSol; cand.lastTradeAt = now;
+      if (now - cand.openedAt >= this.cfg.exitSec * 1000)
+        this._close(cand, trade.priceSol, now, now, 'time');
+    }
+  }
+  sweep(now = Date.now()) {
+    for (const cand of [...this.pending.values()]) {
+      if (now - cand.openedAt >= (this.cfg.exitSec + this.cfg.exitGraceSec) * 1000)
+        this._close(cand, cand.lastPriceSol, cand.lastTradeAt, now, 'time_last_known');
+    }
+  }
+  state() {
+    const order = ['semua_kandidat', 'lolos_filter', 'lolos_bersih',
+      'lolos_unverified', 'ditolak_filter', 'order_dibuka', 'lolos_tidak_order'];
+    const rank = k => { const i = order.indexOf(k); return i < 0 ? 99 : i; };
+    const buckets = [...this.buckets.values()]
+      .sort((a, b) => rank(a.key) - rank(b.key) || b.n - a.n)
+      .map(b => {
+        const exp = b.n ? b.sumNet / b.n : null;
+        const variance = b.n > 1 ? Math.max(0, (b.sumNetSq - b.n * exp * exp) / (b.n - 1)) : null;
+        return { key: b.key, label: b.label, n: b.n,
+          wr: b.n ? +(b.wins / b.n).toFixed(3) : null,
+          expectancyNetPct: exp == null ? null : +exp.toFixed(3),
+          seNetPct: variance == null ? null : +(Math.sqrt(variance / b.n)).toFixed(3),
+          totalPnlSol: +b.sumPnl.toFixed(6), stale: b.stale };
+      });
+    return { exitSec: this.cfg.exitSec, sizeSol: this.cfg.sizeSol,
+      roundTripCostPct: this.cfg.roundTripCostPct,
+      pending: this.pending.size, closed: this.closed,
+      dropped: this.dropped, invalid: this.invalid, buckets,
+      note: 'Shadow paper tiap kandidat dari harga keputusan filter; kandidat beralasan ganda dihitung di tiap alasan (tumpang tindih).' };
+  }
+}
+
 // ---- Mesin kandidat: sinyal tier terpilih -> filter -> risk -> order
 // -> exit mekanis. Di paper semua dicatat sebagai order simulasi;
 // filter gagal = tidak order; unverified = paper boleh, live ditolak.
@@ -332,6 +460,14 @@ export class LiveEngine {
     this.enrichCache = new Map();
     this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0 };
     this.recent = [];
+    // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
+    // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
+    this.filterCompare = new FilterComparison({
+      exitSec: this.cfg.exitSec, sizeSol: this.cfg.sizeSol,
+      roundTripCostPct: this.cfg.roundTripCostPct,
+      maxPending: this.cfg.filterCompareMaxPending ?? 500,
+    }, rec => this.log({ event: 'filter_compare_exit',
+      at: Date.now(), mode: 'paper_shadow', tier: this.cfg.tier, ...rec }));
   }
   _rec(event, obj) {
     const rec = { event, at: Date.now(), mode: this.executor.mode.live ? 'live' : 'paper', ...obj };
@@ -354,6 +490,7 @@ export class LiveEngine {
     if (trade.priceSol) s.lastPriceSol = trade.priceSol;
     s.lastAt = now;
     if (this.stream.size > 5000) this.cleanup(now);
+    this.filterCompare.onTrade(trade, now);
     const pos = this.positions.get(trade.mint);
     if (pos && trade.priceSol && now > pos.openedAt) {
       const gross = (trade.priceSol / pos.entryPriceSol - 1) * 100;
@@ -396,22 +533,29 @@ export class LiveEngine {
     const verdict = evaluateFilters(enrich, this._streamStats(sig.mint, sig.mcSol), this.cfg.filters);
     const base = { tier: tierName, mint: sig.mint, decisionDelayMs: Date.now() - t0,
       filter: verdict, entryPriceSol: this.stream.get(sig.mint)?.lastPriceSol || sig.entryPriceSol };
+    const compare = this.filterCompare.start({ mint: sig.mint,
+      entryPriceSol: base.entryPriceSol, pass: verdict.pass,
+      reasons: verdict.reasons, unverified: verdict.unverified });
     if (!verdict.pass) {
       this.stats.filterReject++;
       return this._rec('filter_reject', base);
     }
     if (verdict.unverified.length) {
       this.stats.unverified++;
-      if (this.executor.mode.live) return this._rec('filter_reject', { ...base, reasons: ['unverified_live_fail_closed', ...verdict.unverified] });
+      if (this.executor.mode.live) {
+        if (compare) { compare.pass = false; compare.reasons = ['unverified_live_fail_closed', ...verdict.unverified]; }
+        return this._rec('filter_reject', { ...base, reasons: ['unverified_live_fail_closed', ...verdict.unverified] });
+      }
     }
     this.stats.filterPass++;
     const risk = this.risk.canOpen(sig.mint, this.cfg.sizeSol);
-    if (!risk.ok) { this.stats.riskReject++; return this._rec('risk_reject', { ...base, reasons: risk.reasons }); }
+    if (!risk.ok) { this.stats.riskReject++; if (compare) compare.riskReasons = risk.reasons; return this._rec('risk_reject', { ...base, reasons: risk.reasons }); }
     let order;
     try {
       order = await this.executor.execute('buy', sig.mint, { amountSol: this.cfg.sizeSol });
-    } catch (e) { this._err('buy', sig.mint, e); return null; }
+    } catch (e) { if (compare) compare.orderError = true; this._err('buy', sig.mint, e); return null; }
     this.stats.orders++;
+    if (compare) compare.ordered = true;
     this.risk.recordOpen(sig.mint, this.cfg.sizeSol);
     const pos = { mint: sig.mint, tier: tierName, openedAt: Date.now(),
       entryPriceSol: base.entryPriceSol, sizeSol: this.cfg.sizeSol, order };
@@ -458,6 +602,7 @@ export class LiveEngine {
     return { removed, stream: this.stream.size, enrichCache: this.enrichCache.size };
   }
   sweep(now = Date.now()) {
+    this.filterCompare.sweep(now);
     for (const pos of [...this.positions.values()]) {
       if (now - pos.openedAt >= (this.cfg.exitSec + 10) * 1000) {
         const price = this.stream.get(pos.mint)?.lastPriceSol || pos.entryPriceSol;
@@ -472,6 +617,7 @@ export class LiveEngine {
       tpPct: this.cfg.tpPct, slPct: this.cfg.slPct,
       filters: { ...DEFAULT_FILTERS, ...this.cfg.filters },
       risk: this.risk.state(), stats: this.stats,
+      filterCompare: this.filterCompare.state(),
       openPositions: [...this.positions.values()].map(p => ({ mint: p.mint, tier: p.tier, openedAt: p.openedAt, sizeSol: p.sizeSol })),
       recent: this.recent,
     };

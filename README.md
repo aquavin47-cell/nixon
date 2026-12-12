@@ -70,7 +70,14 @@ Paper default. Live dormant, hanya user yang flip (lihat bawah).
 
 
 ## Mini App investor
-Dashboard elegan mobile di port 8788: kalibrasi 4 ambang + tier awal5 dan shadow ketat-umur, sinyal live, WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33 detik, refresh 15 detik via `/api/state`. Label paper dan pengungkapan risiko tampil permanen; hasil paper bukan janji profit.
+Dashboard ramah investor berwarna cerah (latar krem terang, hero
+gradasi indigo-ungu-teal, kartu putih aksen warna bergilir, tabel
+header navy) di port 8788: tier awal5, sinyal live,
+WR/expectancy/trade-per-hari, kurva PnL paper kumulatif exit 33
+detik, perbandingan filter shadow, refresh 15 detik via
+`/api/state`. Badge kuning PAPER TRADING — bukan live, bukan janji
+profit dan pengungkapan risiko tampil permanen; hasil paper bukan
+janji profit.
 
 ## Kesiapan live (sekali jalan, dormant)
 Semua kebutuhan live sudah terpasang supaya tidak test ulang, tapi
@@ -100,8 +107,23 @@ sinyal tier terpilih (config `burst_live.tier`, default `awal5`) saja:
   `SOLANA_PRIVATE_KEY` (base58/JSON array) yang diisi user sendiri di
   .env VPS — jangan pernah lewat chat, tidak pernah dilog.
 - Exit mekanis 33 detik (config `exitSec`; TP/SL opsional null).
+- Perbandingan filter (shadow paper): SETIAP kandidat awal5 dinilai
+  hasil paper exit 33 detik dari harga saat keputusan filter, lolos
+  maupun ditolak (termasuk lolos tapi tidak order karena risk),
+  sesudah biaya model 3%, size 0,1 SOL. Agregat expectancy/WR/PnL/
+  stale per kelompok (semua, lolos bersih/unverified, ditolak, order
+  dibuka, lolos tidak order) dan per alasan penolakan/unverified/risk
+  tampil di Mini App + `/api/state` bagian `live.filterCompare` dan
+  laporan kalibrasi; kandidat beralasan ganda dihitung di tiap alasan
+  (tumpang tindih). Hemat RAM: hanya pending shadow terbatas
+  (maks 500, tertua dibuang terhitung `dropped`) + agregat angka di
+  memori, tanpa riwayat per kandidat; detail tiap kandidat ditulis
+  ke log disk sebagai event `filter_compare_exit` di
+  `data/burst-live.jsonl`. Tujuannya mengukur filter mana membuang
+  pemenang sebelum mengubah ambang apa pun.
 - Log: `data/burst-live.jsonl` (kandidat, filter reject, risk reject,
-  order, exit, error) + status di Mini App `/api/state` bagian `live`.
+  order, exit, error, filter_compare_exit) + status di Mini App
+  `/api/state` bagian `live`.
 - Flip live HANYA oleh user di .env VPS: `DRY_RUN=false` DAN
   `LIVE_CONFIRM=SAYA_PAHAM_RISIKO_LIVE` DAN `SOLANA_PRIVATE_KEY=...`,
   lalu restart. Tanpa dua kunci itu semua order simulasi paper.
