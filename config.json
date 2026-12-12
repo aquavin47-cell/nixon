@@ -54,7 +54,8 @@
     "minBuyShare": 0.8,
     "minObservedAgeSec": 60,
     "minMcSol": 30,
-    "maxMcSol": 300
+    "maxMcSol": 300,
+    "maxMomentumPct": 15
   },
   "burst_live": {
     "tier": "awal5",

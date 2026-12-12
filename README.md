@@ -22,8 +22,14 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
 - Tier `awal5` (config `burst_early_tier`, dipromosikan 2026-12-12
   jadi tier live-readiness menggantikan ketat sesudah sesi 2,48 jam
   expectancy exit33 +1,53% n=820): entry
-  awal jendela 5 detik (>=3 trade, net buy >=1,5 SOL, buy-share >=0,8)
-  sebelum burst penuh 15 detik, filter umur teramati >=60 detik sejak
+  awal jendela 5 detik (>=3 trade, net buy >=1,5 SOL, buy-share >=0,8,
+  momentum jendela <=15% sampai harga konfirmasi — dipromosikan dari
+  shadow 2026-12-12 atas pilihan user sesudah sesi 2,55 jam: shadow
+  momentum +0,18% n=466 vs utama lama -1,51% n=582, spike tertolak
+  -8,28% n=116; ±SE ~1,1% jadi belum signifikan, tetap paper;
+  spike >15% ditolak sebelum sinyal/order dan terhitung
+  `rejectedMomentum` di kalibrasi/Mini App) sebelum burst penuh
+  15 detik, filter umur teramati >=60 detik sejak
   pertama terlihat di stream sesi ini (bukan launch baru; batas bawah
   umur token) dan MC 30-300 SOL (harga x suplai 1 miliar). Dicatat
   terkontrol di kalibrasi/Mini App (kandidat, tertolak umur/MC, sinyal,
@@ -139,13 +145,19 @@ sinyal tier terpilih (config `burst_live.tier`, default `awal5`) saja:
 Mobile seperti semula; desktop >=1024px: lebar 1440px, KPI 4 kolom,
 kartu tier lega, tabel besar; >=1600px tier 5 kolom sejajar.
 
-## Shadow pembanding trigger awal5 (2026-12-12)
+## Momentum utama + shadow buyer unik awal5 (2026-12-12)
 Atas persetujuan user sesudah sesi pagi expectancy negatif (entry
-sering membeli puncak burst): dua syarat calon trigger dibandingkan
-sebagai shadow saja, TIDAK mengubah sinyal/order utama. Kelompok:
-utama (semua sinyal awal5), shadow momentum jendela 5 detik <=15%
-(spike >15% = tertolak shadow), shadow buyer unik >=3 di jendela
-yang sama (di bawahnya tertolak shadow), dan keduanya. Momentum =
+sering membeli puncak burst): dua syarat calon trigger awalnya
+dibandingkan sebagai shadow. Sesudah sesi 2,55 jam (momentum
++0,18% n=466 vs utama lama -1,51% n=582, spike -8,28% n=116,
+belum signifikan) user mempromosikan momentum jendela 5 detik
+<=15% jadi syarat trigger UTAMA awal5 (config
+`burst_early_tier.maxMomentumPct`): spike >15% ditolak sebelum
+sinyal/order, terhitung `rejectedMomentum`. Buyer unik >=3 tetap
+shadow pembanding saja. Kelompok tabel: utama (semua sinyal awal5,
+kini semuanya momentum <=15%), momentum <=15% (utama), spike >15%
+(tidak akan terisi dari sinyal baru), shadow buyer unik >=3,
+buyer unik <3, dan utama+buyer unik. Momentum =
 harga trade pertama -> harga konfirmasi entry di jendela 5 detik.
 Dinilai exit 33 detik sesudah biaya model 3%, size 0,1 SOL; agregat
 sinyal/n/WR/expectancy/±SE/PnL/stale tampil di Mini App (Detail

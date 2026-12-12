@@ -70,7 +70,7 @@ ok(ql.maxQueue === 200 && ql.maxInFlight === 8 && ql.staleMs === 4000, 'antrean 
 const qd = queueLimits({});
 ok(qd.maxQueue === 100 && qd.maxInFlight === 4 && qd.staleMs === 2000, 'antrean default ketat');
 // Tier shadow awal 5 dtk + filter umur/MC
-const earlyCfg = { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 };
+const earlyCfg = { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 };
 const de = new BurstDetector(earlyCfg);
 // token baru terlihat: burst 5dtk tertolak umur
 let esig = null;
@@ -127,7 +127,20 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   ok(da.firstSeen.size === 0 && da.byMint.size === 0, 'firstSeen kedaluwarsa dibuang');
 }
 
-// Shadow pembanding trigger: momentum belum ekstrem + buyer unik
+// Momentum <=15% syarat utama awal5: spike saat konfirmasi ditolak
+{
+  const spike = new BurstDetector(earlyCfg);
+  spike.add({ mint: 'SP', owner: 'a', side: 'sell', sol: 0.1, priceSol: 1e-7 }, 0);
+  let ssig = null;
+  for (let i = 0; i < 6; i++) ssig = spike.add({ mint: 'SP', owner: 'u'+i, side: 'buy', sol: 0.6, priceSol: (1 + i*0.05)*1e-7 }, 70000 + i*500) || ssig;
+  ok(ssig === null && spike.filterStats.rejectedMomentum === 1 && spike.filterStats.accepted === 0, 'momentum utama: spike >15% ditolak sebelum sinyal');
+  const calm = new BurstDetector(earlyCfg);
+  calm.add({ mint: 'CA', owner: 'a', side: 'sell', sol: 0.1, priceSol: 1e-7 }, 0);
+  let csig3 = null;
+  for (let i = 0; i < 6; i++) csig3 = calm.add({ mint: 'CA', owner: 'u'+i, side: 'buy', sol: 0.6, priceSol: (1 + i*0.02)*1e-7 }, 70000 + i*500) || csig3;
+  ok(csig3 && csig3.triggerMetrics.momentumPct <= 15 && calm.filterStats.rejectedMomentum === 0, 'momentum utama: <=15% lolos');
+}
+// Pembanding trigger: momentum utama + buyer unik shadow
 {
   const b = new PaperBook({ roundTripCostPct: 3 });
   const mk = (mint, momentumPct, uniqueBuyers, exitPrice) => {
@@ -140,8 +153,8 @@ ok(ksig2 === null && dk2.filterStats.rejectedAge >= 1, 'shadow ketat-umur: launc
   const tc = b.triggerCompareStats();
   const by = k => tc.buckets.find(x => x.key === k);
   ok(by('utama').signals === 3 && by('utama').n === 3 && Math.abs(by('utama').expectancyNetPct - (-3)) < 0.01, 'triggerCompare utama semua sinyal');
-  ok(by('momentum_belum_ekstrem').n === 2 && Math.abs(by('momentum_belum_ekstrem').expectancyNetPct - 2) < 0.01, 'shadow momentum <=15% expectancy');
-  ok(by('spike_ditolak').n === 1 && by('spike_ditolak').expectancyNetPct === -13, 'spike >15% tertolak shadow');
+  ok(by('momentum_belum_ekstrem').n === 2 && Math.abs(by('momentum_belum_ekstrem').expectancyNetPct - 2) < 0.01, 'momentum <=15% expectancy');
+  ok(by('spike_ditolak').n === 1 && by('spike_ditolak').expectancyNetPct === -13, 'spike >15% kelompok tertolak');
   ok(by('buyer_unik_cukup').n === 1 && by('buyer_unik_cukup').expectancyNetPct === 7, 'shadow buyer unik >=3');
   ok(by('buyer_unik_kurang').n === 2 && by('keduanya').signals === 1 && by('keduanya').n === 1, 'buyer kurang + keduanya');
   ok(by('utama').seNetPct != null && !('nets' in b.triggerCompare.utama), 'agregat hemat RAM tanpa nets');

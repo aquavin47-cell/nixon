@@ -35,9 +35,11 @@ const append = (file, obj) => fs.appendFileSync(path.join(dataDir, file), JSON.s
 // Hanya tier awal5 yang tersisa (pilihan user 2026-12-12): semua
 // tier lain (longgar/sedang/ketat/ARC/ketat-umur) dihapus dari kode,
 // bukan sekadar dimatikan. Entry awal 5 dtk + umur teramati >=60 dtk
-// + MC 30-300 SOL, live-readiness paper default.
+// + MC 30-300 SOL + momentum jendela <=15% (dipromosikan dari
+// shadow 2026-12-12: shadow +0,18% n=466 vs utama -1,51% n=582,
+// spike tertolak -8,28%; belum signifikan, tetap paper).
 const TIERS = [
-  { name: 'awal5', cfg: cfg.burst_early_tier || { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 } },
+  { name: 'awal5', cfg: cfg.burst_early_tier || { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 } },
 ];
 const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
@@ -259,7 +261,7 @@ if (DEMO) {
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow trigger momentum<=${cfg.burst_trigger_shadow?.maxMomentumPct ?? 15}%/buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap fetch mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

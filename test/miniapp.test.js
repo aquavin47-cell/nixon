@@ -5,14 +5,14 @@ const state = {
   startedAt: Date.now() - 3600000, updatedAt: Date.now(), endpoint: 'helius',
   notifications: 1000, trades: 100, fetchErrors: 1, droppedQueue: 2,
   tiers: ['awal5'].map(name => ({
-    name, cfg: { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 }, filterStats: { candidates: 5, rejectedAge: 1, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 1 },
+    name, cfg: { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 }, filterStats: { candidates: 5, rejectedAge: 1, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 1, rejectedMomentum: 2 },
     signals: 3, uniqueMints: 3, signalsPerDay: 72, open: 1,
     paper: {
       exit20s: { n: 2, wr: 0.5, expectancyNetPct: 2.0, totalPnlSol: 0.04, stale: 1 },
       exit33s: { n: 2, wr: 0.5, expectancyNetPct: 1.2, totalPnlSol: 0.024 },
       exit60s: { n: 2, wr: 0.5, expectancyNetPct: -0.5, totalPnlSol: -0.01 },
     },
-    triggerCompare: { exitSec: 33, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (semua)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Shadow keduanya', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
+    triggerCompare: { exitSec: 33, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (momentum ≤15%)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Utama + shadow buyer unik', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
     curve33: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
@@ -39,7 +39,9 @@ assert.match(html, /Perbandingan filter \(shadow paper\)/);
 assert.match(html, /Exit 20s \(shadow\)/);
 assert.match(html, /WR 20s/);
 assert.match(html, /filtercmp/);
-assert.match(html, /Perbandingan trigger \(shadow\)/);
+assert.match(html, /Perbandingan trigger/);
+assert.match(html, /syarat trigger utama/);
+assert.match(html, /tertolak spike momentum/);
 assert.match(html, /triggercmp/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);

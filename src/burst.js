@@ -14,6 +14,10 @@ export class BurstDetector {
       // net buy tidak negatif). Entry = harga trade konfirmasi.
       continuationSec: 3, continuationMinTrades: 2,
       continuationMinBuys: 1, continuationMinNetBuySol: 0,
+      // Momentum jendela utama awal5 (dipromosikan dari shadow
+      // 2026-12-12): sinyal ditolak bila harga sudah melonjak
+      // >maxMomentumPct dalam jendela sampai harga konfirmasi.
+      // null = mati (tier generik/test lama).
       // Hemat RAM: state mint sepi/selesai screening dibuang berkala,
       // peta dibatasi keras (evict terlama) supaya sesi panjang stabil.
       mintIdleSec: 180, maxTrackedMints: 4000, firstSeenKeepSec: 1800,
@@ -29,7 +33,7 @@ export class BurstDetector {
     this.lastSignal = new Map();
     // Pencatatan terkontrol kandidat yang tertolak filter umur/MC,
     // supaya tier shadow bisa dibandingkan adil dgn 4 tier lama.
-    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 0, pendingContinuation: 0 };
+    this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 0, rejectedMomentum: 0, pendingContinuation: 0 };
     this.lastRejectCount = new Map();
     this.pending = new Map(); // mint -> kandidat menunggu konfirmasi aktivitas
   }
@@ -48,7 +52,7 @@ export class BurstDetector {
         netBuySol: +(buys.reduce((a, t) => a + t.sol, 0) - sells.reduce((a, t) => a + t.sol, 0)).toFixed(4),
         buyShare: s.length ? +(buys.length / s.length).toFixed(3) : 0,
         // Momentum jendela: harga trade pertama -> terakhir di jendela.
-        // Dipakai shadow pembanding trigger (tolak spike >15%).
+        // Dipakai trigger utama awal5 (tolak spike >15%) + pembanding buyer unik.
         priceChangePct: (() => {
           const priced = s.filter(t => t.priceSol > 0);
           return priced.length >= 2 ? +((priced[priced.length - 1].priceSol / priced[0].priceSol - 1) * 100).toFixed(3) : null;
@@ -112,6 +116,15 @@ export class BurstDetector {
         && cand.contBuys >= this.cfg.continuationMinBuys
         && cand.contNetBuySol >= this.cfg.continuationMinNetBuySol;
       if (!confirmed) return null;
+      const confirmFeatures = this.features(t.mint, now);
+      const confirmWindow = confirmFeatures[`w${this.cfg.windowSec}`] || {};
+      const momentumPct = confirmWindow.priceChangePct ?? null;
+      if (this.cfg.maxMomentumPct != null && !(momentumPct != null && momentumPct <= this.cfg.maxMomentumPct)) {
+        this.pending.delete(t.mint);
+        this.filterStats.pendingContinuation = this.pending.size;
+        this.filterStats.rejectedMomentum++;
+        return null;
+      }
       this.pending.delete(t.mint);
       this.filterStats.pendingContinuation = this.pending.size;
       this.filterStats.accepted++;
@@ -119,8 +132,8 @@ export class BurstDetector {
       return {
         mint: t.mint, at: now, triggerAt: cand.triggerAt,
         entryPriceSol: t.priceSol || cand.entryPriceSol, trigger: cand.trigger,
-        features: cand.features, featuresConfirm: this.features(t.mint, now),
-        triggerMetrics: (() => { const w = this.features(t.mint, now)[`w${this.cfg.windowSec}`] || {}; return { momentumPct: w.priceChangePct ?? null, uniqueBuyers: w.uniqueBuyers ?? null }; })(),
+        features: cand.features, featuresConfirm: confirmFeatures,
+        triggerMetrics: { momentumPct, uniqueBuyers: confirmWindow.uniqueBuyers ?? null },
         windowSec: this.cfg.windowSec,
         observedAgeSec: this.firstSeen.has(t.mint) ? +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1) : null,
         mcSol,
@@ -160,6 +173,10 @@ export class BurstDetector {
     } else {
       this.filterStats.candidates++;
     }
+    if (!(this.cfg.continuationSec > 0) && this.cfg.maxMomentumPct != null && !(w.priceChangePct != null && w.priceChangePct <= this.cfg.maxMomentumPct)) {
+      this.filterStats.rejectedMomentum++;
+      return null;
+    }
     this.lastSignal.set(t.mint, now);
     if (!(this.cfg.continuationSec > 0)) {
       this.filterStats.accepted++;
@@ -196,8 +213,8 @@ export class PaperBook {
       // Hemat RAM: posisi selesai diarsipkan jadi agregat ringkas;
       // statistik kumulatif & kurva tetap utuh, objek besar dibuang.
       maxDone: 2000, curveMaxPoints: 300,
-      // Shadow pembanding trigger awal5 (tidak mengubah sinyal/order):
-      // momentum jendela belum ekstrem + buyer unik, dinilai exit 33dtk.
+      // Pembanding trigger awal5: momentum <=15% kini syarat utama
+      // detector; buyer unik tetap shadow. Dinilai exit 33dtk.
       triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 33 },
       ...cfg,
     };
@@ -291,12 +308,12 @@ export class PaperBook {
   triggerCompareStats() {
     const cfg = this.cfg.triggerShadow || {};
     const labels = {
-      utama: 'Utama awal5 (semua)',
-      momentum_belum_ekstrem: `Shadow momentum ≤${cfg.maxMomentumPct ?? 15}%`,
-      spike_ditolak: `Spike >${cfg.maxMomentumPct ?? 15}% (tertolak shadow)`,
+      utama: `Utama awal5 (momentum ≤${cfg.maxMomentumPct ?? 15}%)`,
+      momentum_belum_ekstrem: `Momentum ≤${cfg.maxMomentumPct ?? 15}% (utama)`,
+      spike_ditolak: `Spike >${cfg.maxMomentumPct ?? 15}% (tertolak utama)`,
       buyer_unik_cukup: `Shadow buyer unik ≥${cfg.minUniqueBuyers ?? 3}`,
       buyer_unik_kurang: `Buyer unik <${cfg.minUniqueBuyers ?? 3} (tertolak shadow)`,
-      keduanya: 'Shadow keduanya',
+      keduanya: 'Utama + shadow buyer unik',
     };
     return {
       exitSec: cfg.exitSec ?? 33,
