@@ -16,7 +16,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
-import { parsePumpEvent } from './burst-event.js';
+import { parsePumpEvent, parseCreateEvent } from './burst-event.js';
+import { BundleTracker } from './bundle.js';
 import { parsePumpSwapEvent, parseCreatePoolEvent, parsePoolAccount, PoolMintCache, WSOL_MINT } from './pumpswap.js';
 import { renderMiniApp } from './miniapp.js';
 import { loadSnapshot, saveSnapshot, summarizePrevious, startMiniAppServer } from './miniapp-state.js';
@@ -46,7 +47,7 @@ const costPct = cfg.burst_round_trip_cost_pct ?? 3;
 const tiers = TIERS.map(t => ({
   ...t,
   det: new BurstDetector({ ...(cfg.burst_continuation || {}), ...(cfg.burst_memory || {}), ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
-  book: new PaperBook({ ...(cfg.burst_memory || {}), ...(cfg.burst_trigger_shadow ? { triggerShadow: cfg.burst_trigger_shadow } : {}), sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [20, 33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
+  book: new PaperBook({ ...(cfg.burst_memory || {}), ...(cfg.burst_trigger_shadow ? { triggerShadow: cfg.burst_trigger_shadow } : {}), ...(cfg.burst_bundle_shadow ? { bundleShadow: cfg.burst_bundle_shadow } : {}), sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [20, 33, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
   signals: 0, mints: new Set(), uniqueBase: 0, lastSignalAt: null,
 }));
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
@@ -59,6 +60,10 @@ const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
 const PUMPSWAP_LOG = /^(1|true|yes|on)$/i.test(String(process.env.BURST_PUMPSWAP_LOG ?? '').trim())
   || cfg.burst_pumpswap_log_decode === true;
 const poolCache = new PoolMintCache(cfg.burst_memory?.maxTrackedMints ?? 4000);
+// Shadow bundle block-0 ala trench.bot: ukur % supply dibeli detik
+// pertama sesudah CreateEvent pump.fun, labeli sinyal awal5, bandingkan
+// expectancy lolos vs ditolak shadow. Order utama TIDAK berubah.
+const bundleTracker = new BundleTracker(cfg.burst_bundle_shadow || {});
 const stats = { pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: 0, pumpswapUnknownPool: 0, pumpswapNonSolQuote: 0, poolCacheSize: 0, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
 const recentSignals = [];
 // Snapshot Mini App sesi sebelumnya (ditulis berkala, dibaca saat
@@ -90,6 +95,7 @@ function processTrade(trade, receivedAt = Date.now()) {
   stats.trades++; stats.lastTradeAt = Date.now();
   live.onTrade(trade);
   const now = Date.now();
+  bundleTracker.onTrade(trade, now); // shadow saja, dedupe signature di dalam
   for (const t of tiers) {
     for (const ex of t.book.onTrade(trade, now)) {
       append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex });
@@ -101,7 +107,8 @@ function processTrade(trade, receivedAt = Date.now()) {
       t.signals++;
       if (t.mints.size >= 10000) { t.uniqueBase += t.mints.size; t.mints.clear(); } // cap RAM; uniqueMints aproksimasi sesudah cap
       t.mints.add(sig.mint); t.lastSignalAt = now;
-      const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, triggerAt: sig.triggerAt, continuation: sig.continuation, triggerMetrics: sig.triggerMetrics, features: sig.features, latencyMs: now - receivedAt };
+      sig.bundle = bundleTracker.lookup(sig.mint, now); // label shadow, bukan syarat order
+      const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, triggerAt: sig.triggerAt, continuation: sig.continuation, triggerMetrics: sig.triggerMetrics, bundle: sig.bundle, features: sig.features, latencyMs: now - receivedAt };
       append('burst-signals.jsonl', rec);
       recentSignals.unshift(rec); recentSignals.length = Math.min(recentSignals.length, 20);
       t.book.openSignal(sig);
@@ -116,11 +123,11 @@ function report(final = false) {
     at: new Date().toISOString(), final, elapsedSec: +elapsedSec.toFixed(1),
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: stats.pumpswapDecoded, pumpswapUnknownPool: stats.pumpswapUnknownPool, poolCacheSize: poolCache.size, queueLength: queue.length, notifications: stats.notifications, tradesParsed: stats.trades,
     fetched: stats.fetched, fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue,
-    live: live.state(), memory: memoryInfo(),
+    live: live.state(), bundle: bundleTracker.state(), memory: memoryInfo(),
     tiers: tiers.map(t => ({
       name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
       signalsPerDayExtrapolated: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
-      paper: t.book.stats(), variants: t.book.variantStats(), triggerCompare: t.book.triggerCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, openUnresolved: t.book.open.length,
+      paper: t.book.stats(), variants: t.book.variantStats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, openUnresolved: t.book.open.length,
     })),
   };
   append('burst-calib.jsonl', out);
@@ -145,10 +152,10 @@ function stateJson() {
     tiers: tiers.map(t => ({
       name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
       signalsPerDay: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
-      paper: t.book.stats(), variants: t.book.variantStats(), triggerCompare: t.book.triggerCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
+      paper: t.book.stats(), variants: t.book.variantStats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
       curve20: curve(t.book, 20), curve33: curve(t.book, 33), curve60: curve(t.book, 60),
     })),
-    live: live.state(),
+    live: live.state(), bundle: bundleTracker.state(),
     previousSession,
     recentSignals,
   };
@@ -240,6 +247,10 @@ function connect() {
     const value = msg?.params?.result?.value;
     if (!value || value.err) return;
     stats.notifications++;
+    // CreateEvent dulu supaya buy awal di tx yang sama masuk jendela
+    // bundle detik pertama; duplikat notifikasi didedupe tracker.
+    const createdEv = parseCreateEvent(value.logs || [], value.signature);
+    if (createdEv) bundleTracker.onCreate(createdEv);
     const pumpEv = parsePumpEvent(value.logs || [], value.signature);
     if (pumpEv) { stats.classified++; processTrade(pumpEv); return; }
     if (PUMPSWAP_LOG) {
@@ -301,13 +312,15 @@ if (DEMO) {
   processTrade({ mint, owner: 'buyerX', side: 'buy', sol: 1.1, tokens: 1e7, priceSol: 1.1e-7, signature: 'demoX' });
   const ex = arc.book.done[0]?.exits?.[33] || arc.book.open[0]?.exits?.[33];
   if (!ex || Math.abs(ex.netPct - 7) > 0.01) { console.error('DEMO FAIL exit', ex); process.exit(1); }
+  const bc = arc.book.bundleCompareStats();
+  if (bc.buckets.find(b=>b.key==='bundle_tidak_terukur')?.n !== 1 || bc.coverage !== 0) { console.error('DEMO FAIL bundleCompare', bc); process.exit(1); }
   const tc = arc.book.triggerCompareStats();
   if (tc.buckets.find(b=>b.key==='utama')?.n !== 1 || tc.buckets.find(b=>b.key==='keduanya')?.signals !== 1) { console.error('DEMO FAIL triggerCompare', tc); process.exit(1); }
   console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit33 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [20, 33, 60]).join('/')} dtk (20 shadow, order tetap 33), shadow buyerUnik>=${cfg.burst_trigger_shadow?.minUniqueBuyers ?? 3}, shadow bundle block-0<=${cfg.burst_bundle_shadow?.maxBundlePct ?? 10}% supply/${cfg.burst_bundle_shadow?.windowSec ?? 1}dtk (order utama tidak berubah), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint ${key ? 'helius' : 'publik (tanpa Helius key)'}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);
@@ -320,6 +333,7 @@ setInterval(() => { // cleanup berkala: buang mint selesai screening/sepi
   let removed = 0;
   for (const t of tiers) removed += t.det.cleanup().removed;
   removed += live.cleanup().removed;
+  removed += bundleTracker.cleanup().removed;
   if (removed) console.log(`[nixon-burst] cleanup RAM: ${removed} state mint dibuang, rss ${memoryInfo().rssMb}MB heap ${memoryInfo().heapUsedMb}MB`);
 }, (cfg.burst_memory?.cleanupSec ?? 30) * 1000);
 setInterval(() => { live.sweep(); for (const t of tiers) t.det.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);

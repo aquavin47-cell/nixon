@@ -216,6 +216,12 @@ export class PaperBook {
       // Pembanding trigger awal5: momentum <=15% kini syarat utama
       // detector; buyer unik tetap shadow. Dinilai exit 33dtk.
       triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 33 },
+      // Shadow bundle block-0 ala trench.bot: persen supply dibeli
+      // detik pertama sesudah create. Ambang <=10% pilihan asisten
+      // (sampel live 2026-12-12, 28 create: median 0,65%, p90
+      // ~10,25%, >20% hanya 2) — bukan ambang resmi trench.bot.
+      // Hanya label pembanding; order utama tidak berubah.
+      bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 33 },
       ...cfg,
     };
     this.open = [];
@@ -227,6 +233,10 @@ export class PaperBook {
     this.triggerCompare = {};
     for (const key of ['utama','momentum_belum_ekstrem','spike_ditolak','buyer_unik_cukup','buyer_unik_kurang','keduanya'])
       this.triggerCompare[key] = { signals: 0, n: 0, wins: 0, sumNet: 0, sumSq: 0, sumPnl: 0, stale: 0 };
+    // Agregat shadow bundle block-0, pola sama (angka saja).
+    this.bundleCompare = {};
+    for (const key of ['lolos_bundle','ditolak_bundle','bundle_ekstrem','bundle_tidak_terukur'])
+      this.bundleCompare[key] = { signals: 0, n: 0, wins: 0, sumNet: 0, sumSq: 0, sumPnl: 0, stale: 0, sumBundlePct: 0 };
   }
   _aggNew() { return { n: 0, wins: 0, sumNet: 0, sumPnl: 0, stale: 0, nets: [],
     fresh: { n: 0, wins: 0, sumNet: 0, sumPnl: 0 }, tp: 0, sl: 0, time: 0,
@@ -286,20 +296,41 @@ export class PaperBook {
     if (momOk && buyOk) groups.push('keduanya');
     return groups;
   }
+  _bundleGroups(signal) {
+    const cfg = this.cfg.bundleShadow || {};
+    const b = signal.bundle;
+    if (!b?.measured || b.bundlePct == null) return ['bundle_tidak_terukur'];
+    const groups = [b.bundlePct <= (cfg.maxBundlePct ?? 10) ? 'lolos_bundle' : 'ditolak_bundle'];
+    if (b.bundlePct > 20) groups.push('bundle_ekstrem');
+    return groups;
+  }
   openSignal(signal) {
     const pos = {
       ...signal, exits: {}, variants: {}, openedAt: signal.at,
       lastPriceSol: signal.entryPriceSol, lastTradeAt: signal.at,
       triggerGroups: this._triggerGroups(signal),
+      bundleGroups: this._bundleGroups(signal),
     };
     for (const g of pos.triggerGroups) this.triggerCompare[g].signals++;
+    for (const g of pos.bundleGroups) {
+      this.bundleCompare[g].signals++;
+      if (signal.bundle?.measured) this.bundleCompare[g].sumBundlePct += signal.bundle.bundlePct;
+    }
     this.open.push(pos);
     return pos;
   }
   _recordTriggerCompare(pos, e) {
-    if (e.kind !== 'time' || e.sec !== (this.cfg.triggerShadow?.exitSec ?? 33)) return;
-    for (const g of pos.triggerGroups || ['utama']) {
+    if (e.kind !== 'time') return;
+    if (e.sec === (this.cfg.triggerShadow?.exitSec ?? 33)) for (const g of pos.triggerGroups || ['utama']) {
       const a = this.triggerCompare[g]; if (!a) continue;
+      a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
+      if (e.netPct > 0) a.wins++;
+      if (e.stale) a.stale++;
+    }
+    // Shadow bundle dinilai pada exit yang sama (33dtk).
+    if (e.sec !== (this.cfg.bundleShadow?.exitSec ?? 33)) return;
+    for (const g of pos.bundleGroups || ['bundle_tidak_terukur']) {
+      const a = this.bundleCompare[g]; if (!a) continue;
       a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
       if (e.netPct > 0) a.wins++;
       if (e.stale) a.stale++;
@@ -327,6 +358,35 @@ export class PaperBook {
           expectancyNetPct: mean == null ? null : +mean.toFixed(3),
           seNetPct: variance == null ? null : +Math.sqrt(variance / a.n).toFixed(3),
           totalPnlSol: +a.sumPnl.toFixed(6), stale: a.stale };
+      }),
+    };
+  }
+  bundleCompareStats() {
+    const cfg = this.cfg.bundleShadow || {};
+    const maxPct = cfg.maxBundlePct ?? 10;
+    const labels = {
+      lolos_bundle: `Shadow lolos bundle ≤${maxPct}% supply/1dtk`,
+      ditolak_bundle: `Shadow ditolak bundle >${maxPct}% supply/1dtk`,
+      bundle_ekstrem: 'Bundle ekstrem >20% (subset ditolak)',
+      bundle_tidak_terukur: 'Bundle tidak terukur (create tak teramati)',
+    };
+    const measuredSignals = this.bundleCompare.lolos_bundle.signals + this.bundleCompare.ditolak_bundle.signals;
+    const totalSignals = measuredSignals + this.bundleCompare.bundle_tidak_terukur.signals;
+    return {
+      exitSec: cfg.exitSec ?? 33,
+      maxBundlePct: maxPct,
+      windowSec: cfg.windowSec ?? 1,
+      measuredSignals, totalSignals,
+      coverage: totalSignals ? +(measuredSignals / totalSignals).toFixed(3) : null,
+      buckets: Object.entries(this.bundleCompare).map(([key, a]) => {
+        const mean = a.n ? a.sumNet / a.n : null;
+        const variance = a.n > 1 ? Math.max(0, (a.sumSq - a.n * mean * mean) / (a.n - 1)) : null;
+        return { key, label: labels[key], signals: a.signals, n: a.n,
+          wr: a.n ? +(a.wins / a.n).toFixed(3) : null,
+          expectancyNetPct: mean == null ? null : +mean.toFixed(3),
+          seNetPct: variance == null ? null : +Math.sqrt(variance / a.n).toFixed(3),
+          totalPnlSol: +a.sumPnl.toFixed(6), stale: a.stale,
+          avgBundlePct: a.signals && key !== 'bundle_tidak_terukur' ? +(a.sumBundlePct / a.signals).toFixed(3) : null };
       }),
     };
   }

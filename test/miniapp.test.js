@@ -13,6 +13,7 @@ const state = {
       exit60s: { n: 2, wr: 0.5, expectancyNetPct: -0.5, totalPnlSol: -0.01 },
     },
     triggerCompare: { exitSec: 33, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (momentum ≤15%)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Utama + shadow buyer unik', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
+    bundleCompare: { exitSec: 33, maxBundlePct: 10, windowSec: 1, measuredSignals: 2, totalSignals: 3, coverage: 0.667, buckets: [{ key:'lolos_bundle', label:'Shadow lolos bundle ≤10% supply/1dtk', signals:2, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0, avgBundlePct:2.5 }, { key:'bundle_tidak_terukur', label:'Bundle tidak terukur (create tak teramati)', signals:1, n:0, wr:null, expectancyNetPct:null, seNetPct:null, totalPnlSol:0, stale:0, avgBundlePct:null }] },
     curve33: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
@@ -52,6 +53,9 @@ assert.match(html, /Perbandingan trigger/);
 assert.match(html, /syarat trigger utama/);
 assert.match(html, /tertolak spike momentum/);
 assert.match(html, /triggercmp/);
+assert.match(html, /Perbandingan bundle block-0 \(shadow\)/);
+assert.match(html, /bundlecmp/);
+assert.match(html, /order utama tidak berubah/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.match(html, /<details>/);

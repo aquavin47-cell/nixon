@@ -12,6 +12,42 @@ export function base58(buf) {
   return s || '1';
 }
 const PUMP_TRADE_DISC = 'bddb7fd34ee661ee';
+// CreateEvent pump.fun: discriminator Anchor sha256("event:CreateEvent"),
+// layout terverifikasi sampel live 2026-12-12: discriminator 8B |
+// name string | symbol string | uri string | mint pubkey |
+// bondingCurve pubkey | user pubkey | creator pubkey |
+// timestamp i64 | virtualTokenReserves u64 | virtualSolReserves u64 |
+// realTokenReserves u64 | tokenTotalSupply u64 (raw, 6 desimal) | ...
+const PUMP_CREATE_DISC = '1b72a94ddeeb6376';
+
+export function parseCreateEvent(logs = [], signature = null) {
+  for (const line of logs) {
+    if (!line.startsWith('Program data: ')) continue;
+    let b;
+    try { b = Buffer.from(line.slice(14), 'base64'); } catch { continue; }
+    if (b.length < 8 || b.subarray(0, 8).toString('hex') !== PUMP_CREATE_DISC) continue;
+    try {
+      let o = 8;
+      const str = () => {
+        const len = b.readUInt32LE(o); o += 4;
+        if (len > 4096 || o + len > b.length) throw new Error('string create tidak valid');
+        const s = b.subarray(o, o + len).toString('utf8'); o += len; return s;
+      };
+      const name = str(), symbol = str(); str(); // uri tidak disimpan
+      if (o + 32 * 4 + 8 + 8 * 4 > b.length) continue;
+      const mint = base58(b.subarray(o, o + 32)); o += 32;
+      o += 32; // bonding curve
+      const user = base58(b.subarray(o, o + 32)); o += 32;
+      const creator = base58(b.subarray(o, o + 32)); o += 32;
+      const timestamp = Number(b.readBigInt64LE(o)); o += 8;
+      o += 8 * 3; // virtual token/sol reserves, real token reserves
+      const supplyTokens = Number(b.readBigUInt64LE(o)) / 1e6;
+      if (!mint || !(supplyTokens > 0)) continue;
+      return { mint, name, symbol, user, creator, timestamp, supplyTokens, signature, source: 'pump-create' };
+    } catch { continue; }
+  }
+  return null;
+}
 
 export function parsePumpEvent(logs = [], signature = null) {
   for (const line of logs) {

@@ -202,3 +202,29 @@ performa), `/api/state` tier `triggerCompare`, dan laporan
 kalibrasi. Kelompok tumpang tindih — bandingkan expectancy vs utama.
 Hemat RAM: agregat angka saja per kelompok (SE dari sumSq), tanpa
 riwayat per sinyal. Ambang di config `burst_trigger_shadow`.
+
+## Shadow bundle block-0 ala trench.bot (2026-12-12)
+Atas persetujuan user dari daftar tool zettelkastten: cek bundle
+block-0 ditambah sebagai SHADOW filter saja, order utama/filter/risk
+tidak berubah. CreateEvent pump.fun didekode dari log stream yang
+sama (discriminator + layout terverifikasi sampel live 2026-12-12),
+lalu persen supply yang dibeli dalam 1 detik pertama sesudah
+notifikasi create diterima dihitung per mint (`src/bundle.js`),
+termasuk buy awal di tx create yang sama. Notifikasi logsSubscribe
+commitment processed terbukti bisa duplikat (~2x di sampel live),
+jadi trade jendela bundle didedupe per signature. Sinyal awal5
+dilabeli hasil ukurnya (juga tertulis di log `burst-signals.jsonl`)
+dan dibandingkan expectancy exit 33 detik sesudah biaya model 3%:
+shadow lolos bundle <=10% supply, shadow ditolak >10%, bundle
+ekstrem >20% (subset ditolak), dan bundle tidak terukur. Ambang
+10% pilihan asisten dari distribusi sampel live 28 create
+(median 0,65%, p90 ~10,25%, >20% hanya 2), bukan ambang resmi
+trench.bot; config `burst_bundle_shadow`. Token yang create-nya
+tidak teramati (dibuat sebelum sesi, stream putus, token lama
+PumpSwap) masuk tidak terukur dengan coverage terukur dilaporkan,
+tidak dianggap lolos/ditolak. Jendela dari waktu terima notifikasi,
+bukan slot on-chain persis: buy yang tiba sebelum notifikasi create
+tidak terhitung, angka adalah batas bawah. Tabel tampil di Mini App
+(Detail performa), `/api/state` tier `bundleCompare` + `bundle`
+(tracker), dan laporan kalibrasi. Hasil ukur disimpan maks 2 jam /
+10.000 mint (hemat RAM).

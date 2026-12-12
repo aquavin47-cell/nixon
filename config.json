@@ -111,5 +111,12 @@
     "minUniqueBuyers": 3,
     "exitSec": 33
   },
+  "burst_bundle_shadow": {
+    "maxBundlePct": 10,
+    "windowSec": 1,
+    "exitSec": 33,
+    "keepSec": 7200,
+    "maxTracked": 10000
+  },
   "burst_pumpswap_log_decode": false
 }
