@@ -54,13 +54,13 @@ details h2{margin-top:10px}
 <div class="k">Posisi terbuka</div><div id="openpos"></div>
 <div class="k" style="margin-top:14px">Trade close terakhir</div><div id="closedtrades"></div>
 <p class="s" id="balance-note"></p></section>
-<details><summary>Detail performa</summary><h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s</th><th>Exp 20s</th><th>PnL 20s</th><th>WR 33s*</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
+<details><summary>Detail performa</summary><h2>Ringkasan performa sinyal paper (semua sinyal, bukan order)</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Sinyal/hari*</th><th>WR 20s</th><th>Exp 20s</th><th>PnL 20s</th><th>WR 33s*</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
 <h2>Perbandingan trigger</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>Sinyal</th><th>n</th><th>WR</th><th>Exp 20s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="triggercmp"></tbody></table></div>
 <p class="s" id="triggercmp-note"></p>
 <h2>Perbandingan bundle block-0 (shadow)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>Sinyal</th><th>n</th><th>WR</th><th>Exp 20s</th><th>±SE</th><th>PnL</th><th>Rata-rata bundle</th><th>Stale</th></tr></thead><tbody id="bundlecmp"></tbody></table></div>
 <p class="s" id="bundlecmp-note"></p>
 <p class="s">Exit 20s utama/order; 33s/60s pembanding shadow saja. Ekstrapolasi trade/hari dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
-</details><details><summary>Kesiapan live &amp; filter</summary><h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
+</details><details><summary>Kesiapan live &amp; filter</summary><h2>Kesiapan live</h2><section class="grid" id="live"></section>
 <h2>Perbandingan filter (shadow paper)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>n</th><th>WR</th><th>Exp 20s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="filtercmp"></tbody></table></div>
 <p class="s" id="filtercmp-note"></p>
 </details><details><summary>Sinyal terbaru</summary><h2>Sinyal live terbaru</h2><section class="card" id="signals"></section>
@@ -72,8 +72,9 @@ details h2{margin-top:10px}
 let state=${init};
 const fmt=(x,d=2)=>x==null||!isFinite(x)?'—':Number(x).toLocaleString('id-ID',{minimumFractionDigits:d,maximumFractionDigits:d});
 const pct=x=>x==null?'—':fmt(x*100,1)+'%';
-const signed=(x,suf='%')=>x==null?'—':(x>0?'+':'')+fmt(x,2)+suf;
+const signed=(x,suf='%')=>x==null||!Number.isFinite(x)?'—':(x>0?'+':'')+fmt(x,suf===' SOL'?4:2)+suf;
 const cls=x=>x==null?'muted':x>=0?'pos':'neg';
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function curve(points){
  if(!points||points.length<2)return '<p class="s muted">Kurva PnL menunggu exit tertutup.</p>';
  const ys=points.map(p=>p.pnl),min=Math.min(0,...ys),max=Math.max(0,...ys),rg=(max-min)||1;
@@ -114,20 +115,20 @@ function render(){
  // Detail performa, tidak lagi di baris utama supaya tidak rancu
  // dengan PnL order.
  const balLabel=isLive?'Saldo wallet':'Saldo paper';
- const balValue=BAL.sol==null?(BAL.error?'gagal dibaca':'memuat…'):fmt(BAL.sol,4)+' SOL';
+ const balValue=BAL.sol==null?(BAL.error?'gagal dibaca':(isLive&&!BAL.walletPublicKey?'wallet belum ada':'memuat…')):fmt(BAL.sol,4)+' SOL';
  const balSub=isLive
-  ?('on-chain · '+(BAL.walletPublicKey?BAL.walletPublicKey.slice(0,8)+'…':'wallet')+(BAL.updatedAt?' · diperbarui '+fmt(BAL.ageSec,0)+' dtk lalu':'')+(BAL.error?' · error: '+BAL.error:''))
+  ?('kas SOL on-chain (belum termasuk token terbuka) · '+(BAL.walletPublicKey?BAL.walletPublicKey.slice(0,8)+'…':'wallet')+(BAL.updatedAt?' · diperbarui '+fmt(BAL.ageSec,0)+' dtk lalu':'')+(BAL.error?' · error: '+BAL.error:''))
   :('modal acuan '+fmt(BAL.startSol,2)+' · PnL order sesi ini '+signed(BAL.realizedPnlSol,' SOL'));
  document.getElementById('kpis').innerHTML=[
   [balLabel,balValue,balSub],
-  ['PnL hari ini','<span class="'+cls(rk.dailyPnlSol)+'">'+signed(rk.dailyPnlSol,' SOL')+'</span>','dari order '+(isLive?'live':'paper')+' hari ini (WIB)'],
-  ['Trade hari ini',fmt(rk.tradesToday,0),fmt(rk.openPositions,0)+' posisi terbuka · sesi '+(up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam')]
- ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
+  [isLive?'PnL hari ini':'PnL sejak restart','<span class="'+cls(rk.dailyPnlSol)+'">'+signed(rk.dailyPnlSol,' SOL')+'</span>','dari order '+(isLive?'live hari ini (WIB)':'paper sejak restart (reset tiap restart)')],
+  [isLive?'Trade hari ini':'Trade sejak restart',fmt(rk.tradesToday,0),fmt(rk.openPositions,0)+' posisi terbuka · sesi '+(up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam')+' · pid '+fmt(s.pid,0)]
+ ].map(x=>'<article class="card"><div class="k">'+esc(x[0])+'</div><div class="v">'+x[1]+'</div><div class="s">'+esc(x[2])+'</div></article>').join('');
  document.getElementById('tiers').innerHTML=s.tiers.map(t=>{
   const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};
   const mt=t.cfg.minTrades??t.cfg.minTrades15,mn=t.cfg.minNetBuySol??t.cfg.minNetBuySol15,mb=t.cfg.minBuyShare??t.cfg.minBuyShare15,win=t.cfg.windowSec||15;
   const cont=(t.filterStats?.rejectedNoContinuation?'<div class="s">tertolak tanpa aktivitas berlanjut '+fmt(t.filterStats.rejectedNoContinuation,0)+'</div>':'')+(t.filterStats?.rejectedMomentum?'<div class="s">tertolak spike momentum &gt;'+fmt(t.cfg.maxMomentumPct,0)+'%: '+fmt(t.filterStats.rejectedMomentum,0)+'</div>':'')+(t.filterStats?.rejectedUniqueBuyers?'<div class="s">tertolak buyer unik &lt;'+fmt(t.cfg.minUniqueBuyers,0)+': '+fmt(t.filterStats.rejectedUniqueBuyers,0)+'</div>':''); const filt=t.cfg.minObservedAgeSec?'<div class="s">umur teramati ≥'+t.cfg.minObservedAgeSec+' dtk · MC '+t.cfg.minMcSol+'–'+t.cfg.maxMcSol+' SOL · kandidat '+fmt(t.filterStats?.candidates,0)+' · tertolak umur '+fmt(t.filterStats?.rejectedAge,0)+' / MC '+fmt((t.filterStats?.rejectedMcLow||0)+(t.filterStats?.rejectedMcHigh||0),0)+'</div>':'';
-  return '<article class="card tier"><h3>'+t.name+(t.shadow?' <span class="pill">shadow</span>':'')+'</h3><div class="s">≥'+mt+' trade · net buy ≥'+mn+' SOL · buy share ≥'+mb+(t.cfg.maxMomentumPct!=null?' · momentum ≤'+fmt(t.cfg.maxMomentumPct,0)+'%':'')+(t.cfg.minUniqueBuyers!=null?' · buyer unik ≥'+fmt(t.cfg.minUniqueBuyers,0):'')+' / '+win+' dtk</div>'+filt+cont
+  return '<article class="card tier"><h3>'+esc(t.name)+(t.shadow?' <span class="pill">shadow</span>':'')+'</h3><div class="s">≥'+mt+' trade · net buy ≥'+mn+' SOL · buy share ≥'+mb+(t.cfg.maxMomentumPct!=null?' · momentum ≤'+fmt(t.cfg.maxMomentumPct,0)+'%':'')+(t.cfg.minUniqueBuyers!=null?' · buyer unik ≥'+fmt(t.cfg.minUniqueBuyers,0):'')+' / '+win+' dtk</div>'+filt+cont
   +'<div class="v">'+fmt(t.signals,0)+' <span class="s">sinyal</span></div><div class="s">'+fmt(t.uniqueMints,0)+' mint unik · '+fmt(t.open,0)+' terbuka · '+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+' sinyal/hari*</div>'
   +curve(t.curve20)
   +'<div class="s">Exit 20s (utama): n='+fmt(c.n,0)+' · WR '+pct(c.wr)+' · exp <span class="'+cls(c.expectancyNetPct)+'">'+signed(c.expectancyNetPct)+'</span> · stale '+fmt(c.stale,0)+'</div>'
@@ -135,26 +136,26 @@ function render(){
   +'<div class="s">Exit 60s: n='+fmt(b.n,0)+' · WR '+pct(b.wr)+' · exp <span class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</span></div></article>';
  }).join('');
  document.getElementById('rows').innerHTML=s.tiers.map(t=>{const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};
-  return '<tr><td>'+t.name+'</td><td>'+fmt(t.signals,0)+'</td><td>'+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+'</td><td>'+pct(c.wr)+'</td><td class="'+cls(c.expectancyNetPct)+'">'+signed(c.expectancyNetPct)+'</td><td class="'+cls(c.totalPnlSol)+'">'+signed(c.totalPnlSol,' SOL')+'</td><td>'+pct(a.wr)+'</td><td class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</td><td class="'+cls(a.totalPnlSol)+'">'+signed(a.totalPnlSol,' SOL')+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td></tr>'}).join('');
+  return '<tr><td>'+esc(t.name)+'</td><td>'+fmt(t.signals,0)+'</td><td>'+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+'</td><td>'+pct(c.wr)+'</td><td class="'+cls(c.expectancyNetPct)+'">'+signed(c.expectancyNetPct)+'</td><td class="'+cls(c.totalPnlSol)+'">'+signed(c.totalPnlSol,' SOL')+'</td><td>'+pct(a.wr)+'</td><td class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</td><td class="'+cls(a.totalPnlSol)+'">'+signed(a.totalPnlSol,' SOL')+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td></tr>'}).join('');
  const TC=t0.triggerCompare||{};
  document.getElementById('triggercmp').innerHTML=(TC.buckets||[]).length?TC.buckets.map(b=>
-  '<tr><td>'+b.label+'</td><td>'+fmt(b.signals,0)+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
+  '<tr><td>'+esc(b.label)+'</td><td>'+fmt(b.signals,0)+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
   :'<tr><td colspan="8">Menunggu sinyal awal5 tertutup exit 20 dtk.</td></tr>';
  const BC=t0.bundleCompare||{};
  document.getElementById('bundlecmp').innerHTML=(BC.buckets||[]).length?BC.buckets.map(b=>
-  '<tr><td>'+b.label+'</td><td>'+fmt(b.signals,0)+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+(b.avgBundlePct==null?'—':fmt(b.avgBundlePct,2)+'%')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
+  '<tr><td>'+esc(b.label)+'</td><td>'+fmt(b.signals,0)+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+(b.avgBundlePct==null?'—':fmt(b.avgBundlePct,2)+'%')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
   :'<tr><td colspan="9">Menunggu sinyal awal5 tertutup exit 20 dtk.</td></tr>';
  document.getElementById('bundlecmp-note').textContent='Bundle = persen supply dibeli dalam '+(BC.windowSec||1)+' detik pertama sesudah token dibuat (CreateEvent pump.fun teramati di stream), ala cek bundle trench.bot. Ambang shadow lolos ≤'+fmt(BC.maxBundlePct,0)+'% pilihan asisten dari distribusi sampel, bukan ambang resmi trench.bot; bundle TIDAK ditolak, hanya label pembanding. Terukur '+fmt(BC.measuredSignals,0)+' dari '+fmt(BC.totalSignals,0)+' sinyal ('+(BC.coverage==null?'—':pct(BC.coverage))+'); sinyal token yang create-nya tidak teramati masuk tidak terukur, bukan dianggap lolos. Dinilai exit '+(BC.exitSec||20)+' dtk sesudah biaya model. n kecil belum bukti.';
  document.getElementById('triggercmp-note').textContent='Momentum jendela 5 dtk ≤'+fmt(TC.maxMomentumPct,0)+'% kini syarat trigger utama (spike di atasnya ditolak sebelum sinyal, terhitung di kartu tier); buyer unik ≥'+fmt(TC.minUniqueBuyers,0)+' syarat trigger utama (tertolak di bawahnya terhitung di kartu tier). Dinilai exit '+(TC.exitSec||20)+' dtk sesudah biaya model. Kelompok tumpang tindih — bandingkan expectancy vs utama, bukan jumlahnya. n kecil belum bukti.';
  const OP=(s.live||{}).openPositions||[],CT=(s.live||{}).closedTrades||[];
  document.getElementById('openpos').innerHTML=OP.length?OP.map(p=>
-  '<div class="sig"><div><div class="mint">'+p.mint+'</div><div class="s">open '+new Date(p.openedAt).toLocaleTimeString('id-ID')+' · umur '+fmt(p.ageSec,0)+' dtk · exit ±'+fmt(p.exitInSec,0)+' dtk lagi · size '+fmt(p.sizeSol,2)+' SOL · MC '+fmt(p.entryMcSol,1)+' → '+fmt(p.currentMcSol,1)+' SOL</div></div><span class="pill '+cls(p.unrealizedNetPct)+'">'+signed(p.unrealizedNetPct)+' · '+signed(p.unrealizedPnlSol,' SOL')+'</span></div>').join('')
+  '<div class="sig"><div><div class="mint">' +esc(p.mint)+'</div><div class="s">open '+new Date(p.openedAt).toLocaleTimeString('id-ID')+' · umur '+fmt(p.ageSec,0)+' dtk · '+(p.sellExhausted?'SELL GAGAL TERUS — close manual di wallet':p.buyUnconfirmed?'buy belum terkonfirmasi, dicek berkala':p.exitPending?'exit tertunda, sell di-retry ('+fmt(p.sellAttempts,0)+'x)':'exit ±'+fmt(p.exitInSec,0)+' dtk lagi')+' · size '+fmt(p.sizeSol,2)+' SOL · MC '+fmt(p.entryMcSol,1)+' → '+fmt(p.currentMcSol,1)+' SOL'+(p.priceStale?' · harga terakhir stale/tidak diketahui':'')+(p.lastSellError?' · error sell terakhir: '+esc(p.lastSellError):'')+'</div></div><span class="pill '+cls(p.unrealizedNetPct)+'">'+signed(p.unrealizedNetPct)+' · '+signed(p.unrealizedPnlSol,' SOL')+'</span></div>').join('')
   :'<p class="s">Tidak ada posisi terbuka saat ini.</p>';
  document.getElementById('closedtrades').innerHTML=CT.length?CT.slice(0,10).map(p=>
-  '<div class="sig"><div><div class="mint">'+p.mint+'</div><div class="s">close '+new Date(p.closedAt).toLocaleTimeString('id-ID')+' · hold '+fmt(p.holdSec,0)+' dtk · size '+fmt(p.sizeSol,2)+' SOL · MC '+fmt(p.entryMcSol,1)+' → '+fmt(p.exitMcSol,1)+' SOL'+(p.reason==='time_last_known'?' · harga terakhir (stale)':'')+'</div></div><span class="pill '+cls(p.netPct)+'">'+signed(p.netPct)+' · '+signed(p.pnlSol,' SOL')+'</span></div>').join('')
+  '<div class="sig"><div><div class="mint">' +esc(p.mint)+'</div><div class="s">close '+new Date(p.closedAt).toLocaleTimeString('id-ID')+' · hold '+fmt(p.holdSec,0)+' dtk · size '+fmt(p.sizeSol,2)+' SOL · MC '+fmt(p.entryMcSol,1)+' → '+fmt(p.exitMcSol,1)+' SOL'+(p.reason==='time_last_known'?' · harga terakhir (stale)':'')+(p.alreadyEmpty?' · saldo sudah kosong (alreadyEmpty)':'')+(p.buyExpired?' · buy tidak pernah mendarat, PnL 0':p.pnlModel&&p.pnlModel!=='actual_wallet_sol_delta'?' · PnL model, bukan fill aktual':'')+'</div></div><span class="pill '+cls(p.netPct)+'">'+signed(p.netPct)+' · '+signed(p.pnlSol,' SOL')+'</span></div>').join('')
   :'<p class="s">Belum ada trade close sesi ini.</p>';
  document.getElementById('balance-note').textContent=isLive
-  ?'Saldo wallet = saldo SOL on-chain wallet bot (getBalance RPC, sinkron berkala ±10 dtk + sesudah order). Terbuka '+fmt(BAL.openExposureSol,2)+' SOL, unrealized model '+signed(BAL.unrealizedPnlSol,' SOL')+', PnL order tertutup sesi ini '+signed(BAL.realizedPnlSol,' SOL')+' ('+fmt(BAL.closedTrades,0)+' trade). Saldo wallet tidak reset tiap restart.'
+  ?'Saldo wallet = saldo SOL on-chain wallet bot (getBalance RPC, sinkron berkala ±10 dtk + sesudah order). Terbuka '+fmt(BAL.openExposureSol,2)+' SOL, unrealized model '+signed(BAL.unrealizedPnlSol,' SOL')+', PnL order tertutup kumulatif lintas restart '+signed(BAL.realizedPnlSol,' SOL')+' ('+fmt(BAL.closedTrades,0)+' trade terakhir ditampilkan). Saldo wallet tidak reset tiap restart.'
   :'Saldo paper = modal acuan '+fmt(PB.startSol,2)+' SOL + PnL order tertutup sesi ini ('+fmt(PB.closedTrades,0)+' trade, sesudah biaya model), hanya order lolos filter + risk — bukan PnL semua sinyal dan bukan saldo wallet. Terbuka '+fmt(PB.openExposureSol,2)+' SOL, unrealized '+signed(PB.unrealizedPnlSol,' SOL')+', ekuitas perkiraan '+fmt(PB.equitySol,4)+' SOL. Reset tiap restart.';
  const L=s.live||{},R=L.readiness||{},RK=L.risk||{},ST=L.stats||{};
  document.getElementById('live').innerHTML=[
@@ -167,26 +168,30 @@ function render(){
  ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
  const FC=L.filterCompare||{};
  document.getElementById('filtercmp').innerHTML=(FC.buckets||[]).length?FC.buckets.map(b=>
-  '<tr><td>'+b.label+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
+  '<tr><td>'+esc(b.label)+'</td><td>'+fmt(b.n,0)+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td>'+(b.seNetPct==null?'—':fmt(b.seNetPct,2))+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td><td>'+fmt(b.stale,0)+'</td></tr>').join('')
   :'<tr><td colspan="7">Menunggu kandidat shadow tertutup (exit '+(FC.exitSec||20)+' dtk).</td></tr>';
  document.getElementById('filtercmp-note').textContent='Hasil paper tiap kandidat awal5 dari harga sinyal (filter RugCheck pra-hitung/cache, tidak memblokir entry; cache miss paper unverified, live fail-closed), lolos maupun ditolak, sesudah biaya model; pending '+fmt(FC.pending,0)+' · tertutup '+fmt(FC.closed,0)+(FC.dropped?' · dibuang cap RAM '+fmt(FC.dropped,0):'')+'. Kandidat beralasan ganda dihitung di tiap alasan, jadi baris alasan tumpang tindih — bandingkan expectancy-nya, bukan jumlahnya. n kecil belum bukti.';
  document.getElementById('signals').innerHTML=s.recentSignals.length?s.recentSignals.slice(0,12).map(r=>{
   const w=r.features&&(r.features['w'+(r.windowSec||15)]||r.features.w15)||{};
-  return '<div class="sig"><div><div class="mint">'+r.mint+'</div><div class="s">'+new Date(r.at).toLocaleTimeString('id-ID')+' · '+fmt(w.trades,0)+' trade · net buy '+fmt(w.netBuySol,2)+' SOL · buy share '+fmt(w.buyShare,2)+' · buyer unik '+fmt(w.uniqueBuyers,0)+(r.bundle&&r.bundle.measured?' · bundle '+fmt(r.bundle.bundlePct,2)+'% supply/1dtk':' · bundle tidak terukur')+'</div></div><span class="pill">'+r.tier+'</span></div>';
+  return '<div class="sig"><div><div class="mint">' +esc(r.mint)+'</div><div class="s">'+new Date(r.at).toLocaleTimeString('id-ID')+' · '+fmt(w.trades,0)+' trade · net buy '+fmt(w.netBuySol,2)+' SOL · buy share '+fmt(w.buyShare,2)+' · buyer unik '+fmt(w.uniqueBuyers,0)+(r.bundle&&r.bundle.measured?' · bundle '+fmt(r.bundle.bundlePct,2)+'% supply/1dtk':' · bundle tidak terukur')+'</div></div><span class="pill">' +esc(r.tier)+'</span></div>';
  }).join(''):'<p class="s">Belum ada sinyal sesi ini.</p>';
 }
-render();
+let lastOkAt=Date.now();
+try{render();}catch(e){document.getElementById('updated').textContent='gagal render awal: '+e.message;}
 async function poll(){
  try{
-  const r=await fetch('/api/state?t='+Date.now(),{cache:'no-store'});
+  const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),5000);
+  const r=await fetch('/api/state?t='+Date.now(),{cache:'no-store',signal:ctl.signal});
+  clearTimeout(to);
   if(!r.ok)throw new Error('http '+r.status);
-  state=await r.json();render();
+  state=await r.json();render();lastOkAt=Date.now();
   setTimeout(poll,15000);
  }catch(e){
-  document.getElementById('updated').textContent='gagal memuat data, mencoba lagi…';
+  const staleSec=Math.round((Date.now()-lastOkAt)/1000);
+  document.getElementById('updated').textContent='gagal memuat data ('+e.message+'), data terakhir '+staleSec+' dtk lalu, mencoba lagi…';
   setTimeout(poll,3000);
  }
 }
-poll();
+setTimeout(poll,15000);
 </script></body></html>`;
 }

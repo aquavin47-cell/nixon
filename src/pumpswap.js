@@ -44,7 +44,8 @@ const num = v => (v == null ? null : Number(v));
 // buyback@376/384, virtual_quote_reserves i128@392, base_supply@409.
 // Buy: ix_name string len@401, sesudahnya cashback, buyback,
 // virtual_quote_reserves, can_boost, base_supply.
-export function parsePumpSwapEvent(logs = [], signature = null) {
+export function parsePumpSwapEvents(logs = [], signature = null) {
+  const out = [];
   for (const line of logs) {
     if (!line.startsWith('Program data: ')) continue;
     let b;
@@ -71,17 +72,21 @@ export function parsePumpSwapEvent(logs = [], signature = null) {
     }
     const tokens = Number(baseRaw) / 1e6;
     const sol = Number(userQuoteRaw) / 1e9;
-    return {
+    out.push({
       side, pool: pk(b, 120), owner: pk(b, 152), coinCreator: pk(b, 312),
       baseRaw, userQuoteRaw, tokens, sol, priceSol: tokens ? sol / tokens : null,
       poolBaseReservesRaw: u64(b, 48), poolQuoteReservesRaw: u64(b, 56),
       virtualQuoteReserves, baseSupplyRaw,
       feeBps: { lp: num(u64(b, 72)), protocol: num(u64(b, 88)), creator: num(u64(b, 344)) },
       feeLamports: num((u64(b, 80) ?? 0n) + (u64(b, 96) ?? 0n) + (u64(b, 352) ?? 0n)),
-      ixName, timestamp: num(b.readBigInt64LE(8)), signature, source: 'pumpswap-event',
-    };
+      ixName, timestamp: num(b.readBigInt64LE(8)), signature,
+      eventIndex: out.length, source: 'pumpswap-event',
+    });
   }
-  return null;
+  return out;
+}
+export function parsePumpSwapEvent(logs = [], signature = null) {
+  return parsePumpSwapEvents(logs, signature)[0] || null;
 }
 
 // CreatePoolEvent: timestamp@8, index u16@16, creator@18, base_mint@50,

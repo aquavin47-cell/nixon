@@ -76,7 +76,9 @@ const fakePubkey = () => base58(crypto.randomBytes(32));
           : [] }
       : body.method === 'getLatestBlockhash'
         ? { value: { blockhash: fakePubkey() } }
-        : 'SignatureMock111';
+        : body.method === 'getSignatureStatuses'
+          ? { value: [{ confirmationStatus: 'confirmed', err: null }] }
+          : 'SignatureMock111';
     return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
   };
   const accounts = await listEmptyTokenAccounts('https://rpc.example', wallet.publicKey, fetchFn);

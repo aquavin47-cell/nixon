@@ -67,7 +67,7 @@
     "roundTripCostPct": 3,
     "paperStartBalanceSol": 0.5,
     "enrichTimeoutMs": 4000,
-    "enrichCacheSec": 60,
+    "enrichCacheSec": 30,
     "filters": {
       "minHolders": 30,
       "maxTop10Pct": 30,
@@ -100,11 +100,12 @@
     "prefetchMaxQueue": 300,
     "enrichIncompleteCacheSec": 8,
     "enrichFailCacheSec": 5,
-    "enrichRefreshAfterSec": 40,
+    "enrichRefreshAfterSec": 20,
     "prefetchRateLimitPauseSec": 15,
     "sellRetryAttempts": 5,
     "sellRetryDelayMs": 1000,
     "sellRetrySweepDelayMs": 5000,
+    "buyUnconfirmedMaxWaitSec": 120,
     "pendingSellMaxWaitSec": 90,
     "sellMaxTotalAttempts": 25,
     "sellSlippageStepsPct": [

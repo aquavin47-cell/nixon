@@ -26,7 +26,9 @@ export function emptyTokenAccounts(rpcValue, programId) {
   for (const item of rpcValue || []) {
     const info = item?.account?.data?.parsed?.info;
     const amount = info?.tokenAmount?.amount;
-    if (!item?.pubkey || amount !== '0') continue;
+    // Akun frozen tidak bisa di-close; satu akun frozen menggagalkan
+    // seluruh batch tx, jadi lewati.
+    if (!item?.pubkey || amount !== '0' || info.state === 'frozen') continue;
     out.push({
       account: item.pubkey, mint: info.mint || null, programId,
       lamports: item.account.lamports ?? 0,
@@ -107,7 +109,19 @@ export async function reclaimRent({ rpcUrl, wallet, accounts, batchSize = 15, fe
       [signed.toString('base64'), { encoding: 'base64', skipPreflight: false, maxRetries: 3 }], fetchFn);
     signatures.push(sig);
     const rentSol = batch.reduce((a, x) => a + (x.lamports || 0), 0) / 1e9;
-    log(`close ${batch.length} akun kosong, rent ±${rentSol.toFixed(6)} SOL, tx ${sig}`);
+    // Konfirmasi on-chain: terkirim belum berarti rent kembali.
+    let status = 'timeout';
+    for (let i = 0; i < 20 && status === 'timeout'; i++) {
+      const res = await rpcCall(rpcUrl, 'getSignatureStatuses',
+        [[sig], { searchTransactionHistory: true }], fetchFn).catch(() => null);
+      const st = res?.value?.[0];
+      if (st?.err) status = `gagal ${JSON.stringify(st.err)}`;
+      else if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized'))
+        status = 'confirmed';
+      else await new Promise(r => setTimeout(r, 700));
+    }
+    log(`close ${batch.length} akun kosong, rent ±${rentSol.toFixed(6)} SOL, tx ${sig} (${status})`);
+    if (status !== 'confirmed') throw new Error(`closeAccount belum confirmed: ${status} tx ${sig}`);
   }
   return signatures;
 }

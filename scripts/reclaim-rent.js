@@ -18,7 +18,7 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 for (const line of (fs.existsSync(path.join(ROOT, '.env'))
   ? fs.readFileSync(path.join(ROOT, '.env'), 'utf8') : '').split('\n')) {
   const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim();
+  if (m) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, ''); // .env menang, sama seperti index.js
 }
 
 const args = process.argv.slice(2);
@@ -32,6 +32,7 @@ if (!wallet) {
   process.exit(1);
 }
 const rpcUrl = process.env.SOLANA_RPC_URL
+  || String(process.env.SOLANA_RPC_URLS || '').split(/[,\s]+/).filter(Boolean)[0]
   || (process.env.HELIUS_API_KEY
     ? `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`
     : 'https://api.mainnet-beta.solana.com');

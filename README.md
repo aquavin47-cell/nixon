@@ -72,8 +72,11 @@ cap harian tidak reset), exit timer tepat deadline, notifikasi
 stream duplikat didedupe, `.env` menang atas env proses lama.
 Fix sell 0x1786 (SellZeroAmount) 2026-12-13: sell membaca saldo
 token nyata dulu — saldo 0 berhenti tanpa kirim tx amount 0 dan
-catatan ditutup berlabel alreadyEmpty (kecuali buy belum
-terkonfirmasi: posisi ditahan, buy dicek dulu); saldo >0 dijual
+catatan ditutup berlabel alreadyEmpty (buy belum terkonfirmasi
+ditahan hanya sampai `buyUnconfirmedMaxWaitSec` 120 dtk: lewat
+blockhash expiry, signature tidak terlihat chain + saldo token 0
+= buy expired dan posisi ditutup, saldo >0 = buy mendarat dan
+sell diulang — tidak tertahan selamanya); saldo >0 dijual
 amount UI eksak dari saldo (bukan "100%"), pool sell `auto`
 (token bisa sudah migrasi PumpSwap), slippage sell naik tiap
 retry (15/25/40/60/90%), dan total percobaan sell dibatasi
@@ -93,3 +96,56 @@ node scripts/reclaim-rent.js --mint <CA> --yes   # satu mint saja
 ```
 Hanya akun saldo 0 (Token + Token-2022); saldo >0 tidak disentuh.
 Key dibaca dari .env VPS, tidak pernah dilog.
+
+## Audit tuntas 2026-12-13 (live + Mini App + filter + risk)
+Perbaikan operasional, konsep/parameter strategi tidak berubah:
+- Demo/smoke dipaksa paper walau .env live (tidak bisa trade uang
+  nyata dari perintah tes).
+- Semua event trade dalam satu tx diparse (sebelumnya hanya event
+  pertama; bundle multi-buy undercount) — ini mengubah populasi
+  pengukuran sinyal/bundle, sampel sesudah versi ini tidak persis
+  sebanding dengan sesi sebelumnya.
+- WebSocket: rotasi endpoint hanya bila koneksi nol notifikasi
+  (endpoint sehat reconnect ke endpoint sama), error handler
+  per-pesan, watchdog hanya menutup socket yang bisu.
+- Log append tidak bisa menjatuhkan bot; rotasi >50MB.
+- Buy gagal on-chain tetap terhitung trade harian (fee terbakar)
+  dan masuk PnL harian + daftar close; buy expired PnL persis 0.
+- RugCheck: data insider/authority yang hilang = unverified
+  (live fail-closed), bukan lolos diam-diam; top holder diurutkan.
+- Mini App: state publik di-allowlist (tanpa record order mentah,
+  risk.cfg, URL RPC, potongan error key), routing 404/405,
+  rate-limit + cache state 1 dtk, header CSP/nosniff, escaping
+  HTML, status posisi macet + harga stale + PnL model dilabeli,
+  label periode jujur (paper sejak restart, live harian WIB,
+  realized kumulatif), PnL SOL 4 desimal, poll timeout + banner
+  data basi, snapshot sesi kosong tidak menimpa sesi sebelumnya.
+- Rent claim: akun frozen dilewati, konfirmasi on-chain ditunggu
+  sebelum rent dilaporkan kembali.
+Sisa risiko: Mini App tetap publik tanpa auth (akses user dari HP
+via IP) — saldo/posisi terlihat siapa pun yang tahu IP:port;
+bind lokal/token butuh keputusan user. Risk harian memakai PnL
+realized saja (unrealized posisi terbuka belum dihitung).
+- Audit anak live/filter (2026-12-13) juga diperbaiki: intent buy
+  dipersist sebelum execute (crash in-flight tidak yatim), buy/sell
+  ambigu ber-signature jadi unconfirmed bukan dibuang, baseline
+  saldo pra-buy (sell hanya delta posisi), gate saldo fail-closed
+  + agregat exposure, validasi debit tx pihak ketiga sebelum
+  tanda tangan + signature slot signer, state korup/mismatch =
+  halt entry, persist gagal blokir entry, sell timeout terhitung
+  attempt, slippage hanya naik sesudah gagal on-chain, PnL model
+  alreadyEmpty positif tidak dikreditkan ke risk, jam exit dari
+  fill live, kill dicek ulang sebelum buy, RPC failover rotasi,
+  lockfile single-instance, SIGTERM persist, watchdog WS periodik.
+- Filter: top3/fee proksi jendela 30 menit (bukan kumulatif sesi,
+  agregat pseudo-buyer dihapus), cakupan holder/creator/rugged/
+  NaN = unverified, cache lengkap = semua field filter (TTL 30
+  dtk, refresh 20 dtk), prioritas sinyal menembus backoff + slot
+  cadangan, job prefetch basi dibuang, backoff global RugCheck.
+- Sinyal: konfirmasi cek ulang MC + metrik inti burst, cooldown
+  120 dtk hanya sinyal diterima (ditolak = 15 dtk), buyer unik
+  union trigger+konfirmasi, momentum maks jendela/dari trigger.
+  Ini mengubah populasi sinyal lagi (frekuensi bisa naik karena
+  cooldown tidak tertelan kandidat gagal).
+- Risk: worst-case exposure terbuka ikut batas rugi harian
+  (size 0,1 + batas 0,2 = maks 2 posisi bersamaan efektif).

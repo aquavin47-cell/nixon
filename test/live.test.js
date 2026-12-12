@@ -46,6 +46,7 @@ const report = {
   topHolders: [
     { owner: 'Pool111', pct: 55 }, { owner: 'A', pct: 6 }, { owner: 'B', pct: 4 },
     { owner: 'C', pct: 3 }, { owner: 'D', pct: 2 },
+    ...['E','F','G','H','I','J'].map(owner => ({ owner, pct: 0 })),
   ],
   insiderNetworks: [{ tokenAmountPct: 3 }],
 };
@@ -264,8 +265,8 @@ console.log(`live.test balance PASS ${n} check`);
   eng.prefetch('Rendah111', 1); eng.prefetch('Sedang111', 5);
   eng.prefetch('Tinggi111', 90); // menggusur Rendah111
   const queued = eng.prefetchQueue.map(q => q.mint);
-  ok(queued.includes('Tinggi111') && queued.includes('Sedang111') && !queued.includes('Rendah111')
-    && eng.stats.prefetchEvicted === 1, 'antrean prioritas: rendah digusur tinggi');
+  ok(eng.prefetchInFlight.has('Tinggi111') && queued.includes('Sedang111') && !queued.includes('Rendah111')
+    && eng.stats.prefetchEvicted === 1, 'antrean prioritas: rendah digusur, prioritas sinyal slot cadangan');
   eng.prefetch('Sedang111', 99); // upgrade prioritas antrean
   ok(eng.prefetchQueue.find(q => q.mint === 'Sedang111').priority === 99, 'prioritas antrean bisa naik');
 }
@@ -285,10 +286,10 @@ console.log(`live.test balance PASS ${n} check`);
   await new Promise(r => setTimeout(r, 10));
   ok(calls === 2 && eng.enrichCache.get(mint).value.totalHolders === 250, 'retry sesudah TTL gagal mengisi cache');
   // Refresh-ahead: cache lengkap menua tetap dilayani + refresh latar
-  eng.enrichCache.get(mint).at -= 45000;
+  eng.enrichCache.get(mint).at -= 25000;
   const served = eng._enrichCached(mint);
   await new Promise(r => setTimeout(r, 10));
-  ok(served.totalHolders === 250 && calls === 3, 'cache lengkap umur 45dtk dilayani + refresh-ahead');
+  ok(served.totalHolders === 250 && calls === 3, 'cache lengkap umur 25dtk dilayani + refresh-ahead');
 }
 {
   // Belum terindeks (holders rendah): TTL pendek, cepat di-refresh
@@ -404,7 +405,7 @@ console.log(`live.test prefetch PASS ${n} check`);
       ({ simulated: false, route: 'pumpportal', action, mint, signature: 'sellSig222' });
     pos.nextSellRetryAt = Date.now() - 1;
     eng.sweep();
-    await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 2000)); // refetch delta buy retry
     const exit = logs.find(l => l.event === 'order_exit');
     ok(!eng.positions.has(pos.mint) && exit.order.signature === 'sellSig222'
       && eng.stats.exits === 1, 'sweep retry sell berhasil lalu posisi ditutup');
@@ -497,8 +498,8 @@ console.log(`live.test sell-retry PASS ${n} check`);
     seedStream(eng, mint); await warm(eng, mint);
     await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
     ok(eng.positions.size === 0 && eng.risk.open.size === 0
-      && eng.risk.tradesToday === 0 && eng.stats.orders === 0,
-      'buy gagal on-chain: tanpa posisi hantu, slot risk kembali');
+      && eng.risk.tradesToday === 1 && eng.stats.orders === 0,
+      'buy gagal on-chain: tanpa posisi hantu, slot kembali, trade tetap terhitung (fee terbakar)');
   }
   // Race: buy paralel tidak menembus maks posisi
   {
@@ -576,6 +577,7 @@ console.log(`live.test sell-retry PASS ${n} check`);
     eng1.prefetch(mint, 90); await new Promise(r => setTimeout(r, 10));
     await eng1.onSignal('awal5', { mint, at: Date.now() - 25000, entryPriceSol: 1e-7, mcSol: 100 });
     ok(fs.existsSync(stateFile), 'state live tertulis ke disk sesudah buy');
+    eng1.positions.get(mint).openedAt -= 25000; eng1._persistLiveState();
     for (const p of eng1.positions.values()) clearTimeout(p.exitTimer);
     const logs2 = []; const eng2 = mk(logs2); // restart
     const restored = eng2.positions.get(mint);
@@ -658,11 +660,100 @@ console.log(`live.test audit PASS ${n} check`);
       && !logs.some(l => l.event === 'order_exit'),
       'saldo 0 + buy unconfirmed: posisi tidak ditutup (buy bisa mendarat)');
   }
+  // Buy unconfirmed LEWAT blockhash expiry + saldo 0: expired, tutup.
+  // (Regresi posisi tertahan 532 dtk sell_zero_balance_buy_unconfirmed.)
+  {
+    const logs = []; const eng = mkLive(logs);
+    eng.executor.execute = async () => { const e = new Error('saldo 0');
+      e.sellZeroBalance = true; throw e; };
+    eng.executor.confirmSignature = async () =>
+      ({ status: 'timeout', seen: false, lastError: null });
+    eng.executor.tokenBalanceRaw = async () => 0n;
+    const pos = addPos(eng, 'MintBuyExpired1111111111111111111111',
+      { buyUnconfirmed: true, buySentAt: Date.now() - 532000,
+        openedAt: Date.now() - 532000 });
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(rec.event === 'order_exit' && rec.order.alreadyEmpty
+      && !eng.positions.has(pos.mint) && !eng.risk.open.has(pos.mint)
+      && logs.some(l => l.event === 'buy_expired_unconfirmed')
+      && eng.stats.buyExpired === 1,
+      'buy lama lewat expiry + saldo 0: expired, posisi ditutup alreadyEmpty');
+  }
+  // Buy lama tapi saldo >0: buy mendarat, sell diulang (bukan alreadyEmpty)
+  {
+    const logs = []; const eng = mkLive(logs); let calls = 0;
+    eng.executor.execute = async (action, mint) => { calls++;
+      if (calls === 1) { const e = new Error('saldo 0');
+        e.sellZeroBalance = true; throw e; }
+      return { simulated: false, action, mint, signature: 'sellAfterBuySig',
+        confirmation: 'confirmed', solDelta: 0.09 }; };
+    eng.executor.confirmSignature = async () =>
+      ({ status: 'timeout', seen: false, lastError: null });
+    eng.executor.tokenBalanceRaw = async () => 123456n;
+    eng.executor.txSolDelta = async () => -0.102;
+    const pos = addPos(eng, 'MintBuyLanded11111111111111111111111',
+      { buyUnconfirmed: true, buySentAt: Date.now() - 300000,
+        openedAt: Date.now() - 300000 });
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(calls === 2 && rec.event === 'order_exit' && !rec.order.alreadyEmpty
+      && rec.order.signature === 'sellAfterBuySig'
+      && logs.some(l => l.event === 'buy_confirmed_late' && l.via === 'token_balance'),
+      'buy lama saldo >0: confirmed via saldo, sell diulang sampai terkirim');
+  }
+  // Buy lama tapi RPC sakit (lastError): belum boleh diputuskan expired
+  {
+    const logs = []; const eng = mkLive(logs);
+    eng.executor.execute = async () => { const e = new Error('saldo 0');
+      e.sellZeroBalance = true; throw e; };
+    eng.executor.confirmSignature = async () =>
+      ({ status: 'timeout', seen: false, lastError: 'rpc getSignatureStatuses: 429' });
+    let balanceChecked = false;
+    eng.executor.tokenBalanceRaw = async () => { balanceChecked = true; return 0n; };
+    const pos = addPos(eng, 'MintBuyRpcSick1111111111111111111111',
+      { buyUnconfirmed: true, buySentAt: Date.now() - 300000,
+        openedAt: Date.now() - 300000 });
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(rec === null && eng.positions.has(pos.mint) && pos.buyUnconfirmed
+      && !balanceChecked && !logs.some(l => l.event === 'buy_expired_unconfirmed'),
+      'buy lama + RPC sakit: tidak expired, posisi ditahan');
+  }
+  // Sweep standalone: posisi pulihan exitPending buy expired tertutup
+  {
+    const logs = []; const eng = mkLive(logs);
+    eng.executor.execute = async () => { const e = new Error('saldo 0');
+      e.sellZeroBalance = true; throw e; };
+    eng.executor.confirmSignature = async () =>
+      ({ status: 'timeout', seen: false, lastError: null });
+    eng.executor.tokenBalanceRaw = async () => 0n;
+    const pos = addPos(eng, 'MintBuySweepExp111111111111111111111',
+      { buyUnconfirmed: true, buySentAt: Date.now() - 532000,
+        openedAt: Date.now() - 532000, exitPending: true,
+        nextSellRetryAt: Date.now() + 60000 });
+    eng.sweep();
+    await new Promise(r => setTimeout(r, 2000));
+    ok(!eng.positions.has(pos.mint)
+      && logs.some(l => l.event === 'buy_expired_unconfirmed')
+      && logs.some(l => l.event === 'order_exit' && l.order.alreadyEmpty),
+      'sweep: buy expired posisi pulihan tertutup tanpa tunggu retry sell');
+  }
+  // confirmSignature: seen/lastError membedakan tidak-terlihat vs RPC sakit
+  {
+    const exOk = new Executor({ env: liveEnv, fetchFn: async () =>
+      ({ ok: true, json: async () => ({ result: { value: [null] } }) }) });
+    const c1 = await exOk.confirmSignature('sigTidakAda', { timeoutMs: 10, pollMs: 1 });
+    ok(c1.status === 'timeout' && c1.seen === false && c1.lastError === null,
+      'confirmSignature: signature tidak terlihat, RPC sehat');
+    const exBad = new Executor({ env: liveEnv, fetchFn: async () =>
+      ({ ok: true, json: async () => ({ error: { message: 'rate limited' } }) }) });
+    const c2 = await exBad.confirmSignature('sigRpcSakit', { timeoutMs: 10, pollMs: 1 });
+    ok(c2.status === 'timeout' && c2.lastError.includes('rate limited'),
+      'confirmSignature: RPC sakit tercatat lastError');
+  }
   // Slippage sell naik tiap retry
   {
     const logs = []; const eng = mkLive(logs); const slips = [];
     eng.executor.execute = async (action, mint, opts) => { slips.push(opts.slippagePct);
-      if (slips.length < 3) throw new Error('rpc send: custom program error: 0x1787');
+      if (slips.length < 3) { const e = new Error('tx sell gagal on-chain: 0x1787'); e.txFailed = true; throw e; }
       return { simulated: false, action, mint, signature: 'sellSlipSig' }; };
     const pos = addPos(eng, 'MintSlipEsc11111111111111111111111111');
     await eng._close(pos, 1.1e-7, 'time');
@@ -683,3 +774,26 @@ console.log(`live.test audit PASS ${n} check`);
   }
 }
 console.log(`live.test sell-zero PASS ${n} check`);
+
+// Audit tuntas 2026-12-13: regresi temuan filter/live
+{
+  // Top3 tidak dirusak agregat: 250 buyer 1 SOL -> share kecil
+  const eng = new LiveEngine({ cfg: { tier: 'awal5' }, env: {}, log: () => {}, fetchFn: async () => { throw new Error('x'); } });
+  for (let i = 0; i < 250; i++)
+    eng.onTrade({ mint: 'MintTop3', owner: `b${i}`, side: 'buy', sol: 1, priceSol: 1e-7 });
+  const st = eng._streamStats('MintTop3', 100);
+  ok(st.top3BuyerShare < 0.02, 'top3 250 buyer merata tidak ditolak agregat');
+  // NaN/creator hilang/rugged hilang = unverified
+  const v = evaluateFilters({ ...enrich, creator: null, rugged: undefined, devPct: NaN }, stream);
+  ok(v.unverified.includes('creator_belum_terindeks')
+    && v.unverified.includes('rugged_belum_terindeks')
+    && v.unverified.includes('dev_pct'), 'data hilang/NaN = unverified');
+  // Cakupan holder kurang = top10 null
+  const cov = summarizeRugCheck({ ...report, topHolders: [{ owner: 'A', pct: 6 }] });
+  ok(cov.top10Pct === null, 'top10 cakupan kurang = null');
+  // Risk exposure: posisi ketiga 0,1 menembus batas rugi 0,2 worst-case
+  const rg = new RiskGuard({}, () => false);
+  rg.recordOpen('a', 0.1); rg.recordOpen('b', 0.1);
+  ok(!rg.canOpen('c', 0.1).ok, 'exposure terbuka ikut batas rugi');
+  console.log(`live.test audit-tuntas PASS ${n} check`);
+}

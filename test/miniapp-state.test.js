@@ -55,6 +55,12 @@ const api = await (await fetch(`http://127.0.0.1:${port}/api/state?t=123`)).json
 assert.equal(api.ok, true);
 const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
 assert.match(html, /miniapp/);
+// Routing ketat: path asing 404, method non-GET 405, header keamanan ada
+assert.equal((await fetch(`http://127.0.0.1:${port}/favicon.ico`)).status, 404);
+assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`, { method: 'POST' })).status, 405);
+const hdr = await fetch(`http://127.0.0.1:${port}/api/state`);
+assert.equal(hdr.headers.get('x-content-type-options'), 'nosniff');
+assert.match(hdr.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
 await new Promise(r => server.close(r));
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('miniapp-state PASS');

@@ -49,7 +49,12 @@ export function parseCreateEvent(logs = [], signature = null) {
   return null;
 }
 
-export function parsePumpEvent(logs = [], signature = null) {
+// Semua trade event dalam satu tx: bundle/multi-buy satu transaksi
+// berisi beberapa event; mengambil yang pertama saja mengecilkan
+// burst/volume/buyer unik. eventIndex membedakan dedupe duplikat
+// notifikasi dari trade sah berjumlah sama dalam tx yang sama.
+export function parsePumpEvents(logs = [], signature = null) {
+  const out = [];
   for (const line of logs) {
     if (!line.startsWith('Program data: ')) continue;
     let b;
@@ -58,13 +63,17 @@ export function parsePumpEvent(logs = [], signature = null) {
     const sol = Number(b.readBigUInt64LE(40)) / 1e9;
     const tokens = Number(b.readBigUInt64LE(48)) / 1e6;
     if (!sol || !tokens) continue;
-    return {
+    out.push({
       mint: base58(b.subarray(8, 40)),
       owner: base58(b.subarray(57, 89)),
       side: b[56] ? 'buy' : 'sell',
       sol, tokens, priceSol: sol / tokens,
-      slot: null, blockTime: null, signature, source: 'pump-event',
-    };
+      slot: null, blockTime: null, signature, eventIndex: out.length,
+      source: 'pump-event',
+    });
   }
-  return null;
+  return out;
+}
+export function parsePumpEvent(logs = [], signature = null) {
+  return parsePumpEvents(logs, signature)[0] || null;
 }

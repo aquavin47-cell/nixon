@@ -36,6 +36,9 @@ export class BurstDetector {
     this.filterStats = { candidates: 0, accepted: 0, rejectedAge: 0, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 0, rejectedMomentum: 0, rejectedUniqueBuyers: 0, pendingContinuation: 0 };
     this.lastRejectCount = new Map();
     this.pending = new Map(); // mint -> kandidat menunggu konfirmasi aktivitas
+    this.lastReject = new Map(); // cooldown pendek kandidat ditolak/gagal konfirmasi
+    if (!this.cfg.windowsSec.includes(this.cfg.windowSec))
+      this.cfg.windowsSec = [...this.cfg.windowsSec, this.cfg.windowSec];
   }
   features(mint, now) {
     const arr = this.byMint.get(mint) || [];
@@ -47,6 +50,7 @@ export class BurstDetector {
       out[`w${w}`] = {
         trades: s.length, buys: buys.length, sells: sells.length,
         uniqueBuyers: new Set(buys.map(t => t.owner)).size,
+        buyers: [...new Set(buys.map(t => t.owner))],
         buySol: +buys.reduce((a, t) => a + t.sol, 0).toFixed(4),
         sellSol: +sells.reduce((a, t) => a + t.sol, 0).toFixed(4),
         netBuySol: +(buys.reduce((a, t) => a + t.sol, 0) - sells.reduce((a, t) => a + t.sol, 0)).toFixed(4),
@@ -65,6 +69,7 @@ export class BurstDetector {
     for (const [mint, cand] of this.pending) {
       if (now - cand.triggerAt > this.cfg.continuationSec * 1000) {
         this.pending.delete(mint);
+        this.lastReject.set(mint, now);
         this.filterStats.rejectedNoContinuation++;
       }
     }
@@ -94,17 +99,27 @@ export class BurstDetector {
       if (this.pending.has(oldest)) break;
       this.byMint.delete(oldest); removed++;
     }
-    while (this.firstSeen.size > this.cfg.maxTrackedMints)
-      this.firstSeen.delete(this.firstSeen.keys().next().value);
+    while (this.firstSeen.size > this.cfg.maxTrackedMints) {
+      let evicted = false;
+      for (const mint of this.firstSeen.keys()) {
+        if (this.pending.has(mint) || this.byMint.has(mint)) continue;
+        this.firstSeen.delete(mint); evicted = true; break;
+      }
+      if (!evicted) break; // semua aktif: cap lunak, jangan reset umur mint aktif
+    }
     return { removed, tracked: this.byMint.size, firstSeen: this.firstSeen.size };
   }
   sweep(now = Date.now()) { this._expirePending(now); return this.filterStats; }
   add(trade, now = Date.now()) {
     const t = { ...trade, at: now };
-    if (this.cfg.minObservedAgeSec != null && !this.firstSeen.has(t.mint)) this.firstSeen.set(t.mint, now);
+    if (this.cfg.minObservedAgeSec != null) {
+      if (!this.firstSeen.has(t.mint)) this.firstSeen.set(t.mint, now);
+      else { const v = this.firstSeen.get(t.mint); this.firstSeen.delete(t.mint); this.firstSeen.set(t.mint, v); }
+    }
     const arr = this.byMint.get(t.mint) || [];
     arr.push(t);
     while (arr.length && now - arr[0].at > 120000) arr.shift();
+    if (arr.length > 2000) arr.splice(0, arr.length - 2000);
     this.byMint.delete(t.mint); this.byMint.set(t.mint, arr); // urutan = terakhir aktif
     this._expirePending(now);
     const cand = this.pending.get(t.mint);
@@ -118,9 +133,28 @@ export class BurstDetector {
       if (!confirmed) return null;
       const confirmFeatures = this.features(t.mint, now);
       const confirmWindow = confirmFeatures[`w${this.cfg.windowSec}`] || {};
-      const momentumPct = confirmWindow.priceChangePct ?? null;
-      if (this.cfg.maxMomentumPct != null && !(momentumPct != null && momentumPct <= this.cfg.maxMomentumPct)) {
-        this.pending.delete(t.mint);
+      // Momentum dari harga trigger (baseline tetap), bukan awal
+      // jendela bergeser yang bisa sudah sesudah spike.
+      const fromTrigger = cand.entryPriceSol > 0 && t.priceSol > 0
+        ? +((t.priceSol / cand.entryPriceSol - 1) * 100).toFixed(3) : null;
+      const momentumPct = Math.max(confirmWindow.priceChangePct ?? -Infinity, fromTrigger ?? -Infinity);
+      const momentumVal = Number.isFinite(momentumPct) ? momentumPct : null;
+      // Cek ulang band MC + metrik inti burst saat konfirmasi:
+      // harga bisa anjlok/tembus band dalam 3 dtk continuation.
+      const confirmMcSol = t.priceSol ? t.priceSol * 1e9 : null;
+      const recheckFail = (this.cfg.minMcSol != null && (confirmMcSol == null || confirmMcSol < this.cfg.minMcSol))
+        || (this.cfg.maxMcSol != null && (confirmMcSol == null || confirmMcSol > this.cfg.maxMcSol))
+        || confirmWindow.trades < this.cfg.minTrades
+        || confirmWindow.netBuySol < this.cfg.minNetBuySol
+        || confirmWindow.buyShare < this.cfg.minBuyShare;
+      if (recheckFail) {
+        this.pending.delete(t.mint); this.lastReject.set(t.mint, now);
+        this.filterStats.pendingContinuation = this.pending.size;
+        this.filterStats.rejectedNoContinuation++;
+        return null;
+      }
+      if (this.cfg.maxMomentumPct != null && !(momentumVal != null && momentumVal <= this.cfg.maxMomentumPct)) {
+        this.pending.delete(t.mint); this.lastReject.set(t.mint, now);
         this.filterStats.pendingContinuation = this.pending.size;
         this.filterStats.rejectedMomentum++;
         return null;
@@ -128,13 +162,15 @@ export class BurstDetector {
       // Buyer unik >=3 syarat trigger utama (eliminasi 2026-12-12:
       // +1,08% n=914 vs <3 -3,00% n=133, exit 33). Dinilai jendela
       // konfirmasi yang sama dengan metrik shadow sebelumnya.
-      if (this.cfg.minUniqueBuyers != null && !(confirmWindow.uniqueBuyers >= this.cfg.minUniqueBuyers)) {
-        this.pending.delete(t.mint);
+      const unionBuyers = new Set([...(cand.buyers || []), ...(confirmWindow.buyers || [])]).size;
+      if (this.cfg.minUniqueBuyers != null && !(unionBuyers >= this.cfg.minUniqueBuyers)) {
+        this.pending.delete(t.mint); this.lastReject.set(t.mint, now);
         this.filterStats.pendingContinuation = this.pending.size;
         this.filterStats.rejectedUniqueBuyers++;
         return null;
       }
       this.pending.delete(t.mint);
+      this.lastSignal.set(t.mint, now); // cooldown hanya sinyal diterima
       this.filterStats.pendingContinuation = this.pending.size;
       this.filterStats.accepted++;
       const mcSol = t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : cand.mcSol;
@@ -142,7 +178,7 @@ export class BurstDetector {
         mint: t.mint, at: now, triggerAt: cand.triggerAt,
         entryPriceSol: t.priceSol || cand.entryPriceSol, trigger: cand.trigger,
         features: cand.features, featuresConfirm: confirmFeatures,
-        triggerMetrics: { momentumPct, uniqueBuyers: confirmWindow.uniqueBuyers ?? null },
+        triggerMetrics: { momentumPct: momentumVal, uniqueBuyers: unionBuyers },
         windowSec: this.cfg.windowSec,
         observedAgeSec: this.firstSeen.has(t.mint) ? +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1) : null,
         mcSol,
@@ -162,11 +198,14 @@ export class BurstDetector {
       && w.buyShare >= this.cfg.minBuyShare;
     if (!hit) return null;
     if (this.lastSignal.has(t.mint) && now - this.lastSignal.get(t.mint) < this.cfg.cooldownSec * 1000) return null;
+    if (this.lastReject.has(t.mint) && now - this.lastReject.get(t.mint) < 15000) return null;
     // Filter umur/MC (tier shadow awal): umur = sejak pertama terlihat
     // di stream sesi ini (batas bawah umur token, bukan umur on-chain);
     // MC SOL = harga x suplai pump.fun 1 miliar token.
-    const observedAgeSec = this.firstSeen.has(t.mint) ? +((now - this.firstSeen.get(t.mint)) / 1000).toFixed(1) : 0;
-    const mcSol = t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : null;
+    const observedAgeSecRaw = this.firstSeen.has(t.mint) ? (now - this.firstSeen.get(t.mint)) / 1000 : 0;
+    const observedAgeSec = +observedAgeSecRaw.toFixed(1);
+    const mcSolRaw = t.priceSol ? t.priceSol * 1e9 : null;
+    const mcSol = mcSolRaw == null ? null : +mcSolRaw.toFixed(2);
     if (this.cfg.minObservedAgeSec != null || this.cfg.minMcSol != null || this.cfg.maxMcSol != null) {
       // Hitung kandidat tertolak maks 1x/15dtk/mint supaya angka
       // terkontrol (bukan per trade evaluasi).
@@ -175,9 +214,9 @@ export class BurstDetector {
         this.lastRejectCount.set(t.mint, now);
         this.filterStats.candidates++; this.filterStats[key]++;
       };
-      if (this.cfg.minObservedAgeSec != null && observedAgeSec < this.cfg.minObservedAgeSec) { countReject('rejectedAge'); return null; }
-      if (this.cfg.minMcSol != null && (mcSol == null || mcSol < this.cfg.minMcSol)) { countReject('rejectedMcLow'); return null; }
-      if (this.cfg.maxMcSol != null && (mcSol == null || mcSol > this.cfg.maxMcSol)) { countReject('rejectedMcHigh'); return null; }
+      if (this.cfg.minObservedAgeSec != null && observedAgeSecRaw < this.cfg.minObservedAgeSec) { countReject('rejectedAge'); return null; }
+      if (this.cfg.minMcSol != null && (mcSolRaw == null || mcSolRaw < this.cfg.minMcSol)) { countReject('rejectedMcLow'); return null; }
+      if (this.cfg.maxMcSol != null && (mcSolRaw == null || mcSolRaw > this.cfg.maxMcSol)) { countReject('rejectedMcHigh'); return null; }
       this.filterStats.candidates++;
     } else {
       this.filterStats.candidates++;
@@ -190,14 +229,14 @@ export class BurstDetector {
       this.filterStats.rejectedUniqueBuyers++;
       return null;
     }
-    this.lastSignal.set(t.mint, now);
     if (!(this.cfg.continuationSec > 0)) {
+      this.lastSignal.set(t.mint, now);
       this.filterStats.accepted++;
       return { mint: t.mint, at: now, triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f, windowSec: this.cfg.windowSec, observedAgeSec, mcSol, continuation: null, triggerMetrics: { momentumPct: w.priceChangePct ?? null, uniqueBuyers: w.uniqueBuyers ?? null } };
     }
     this.pending.set(t.mint, {
       triggerAt: now, entryPriceSol: t.priceSol, trigger: t, features: f,
-      observedAgeSec, mcSol, contTrades: 0, contBuys: 0, contNetBuySol: 0,
+      observedAgeSec, mcSol, buyers: w.buyers || [], contTrades: 0, contBuys: 0, contNetBuySol: 0,
     });
     this.filterStats.pendingContinuation = this.pending.size;
     return null;
@@ -256,6 +295,10 @@ export class PaperBook {
     curvePnl: 0, curvePoints: [] }; }
   _aggAdd(a, e) {
     a.n++; a.sumNet += e.netPct; a.sumPnl += e.pnlSol; a.nets.push(e.netPct);
+    // Batas RAM arsip: nets untuk median tidak boleh tumbuh tanpa
+    // batas sesi panjang; downsample separuh (median jadi aproksimasi
+    // sesudah 10rb exit arsip, expectancy/PnL tetap eksak dari agregat).
+    if (a.nets.length > 10000) a.nets = a.nets.filter((_, i) => i % 2 === 0);
     if (e.netPct > 0) a.wins++;
     if (e.stale) a.stale++;
     else { a.fresh.n++; a.fresh.sumNet += e.netPct; a.fresh.sumPnl += e.pnlSol; if (e.netPct > 0) a.fresh.wins++; }

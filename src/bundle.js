@@ -26,6 +26,7 @@ export class BundleTracker {
     };
     this.byMint = new Map(); // mint -> entri ukur (urutan = create terlama)
     this.stats = { createsSeen: 0, duplicateCreates: 0, duplicateTradesIgnored: 0, windowBuys: 0 };
+    this.tradeSeenBeforeCreate = new Set();
   }
   onCreate(created, now = Date.now()) {
     if (!created?.mint) return null;
@@ -37,6 +38,9 @@ export class BundleTracker {
       createdAt: now,
       buyTokens: 0, buySol: 0, buyTrades: 0,
       buyers: new Set(), signatures: new Set(),
+      // Trade tiba sebelum notifikasi create: buy awal hilang dari
+      // ukur -> tidak terukur, bukan bundle 0% bersih.
+      createLate: this.tradeSeenBeforeCreate.has(created.mint),
     };
     this.byMint.set(created.mint, entry);
     this.stats.createsSeen++;
@@ -46,11 +50,22 @@ export class BundleTracker {
   }
   onTrade(trade, now = Date.now()) {
     const entry = this.byMint.get(trade?.mint);
-    if (!entry || trade.side !== 'buy') return;
+    if (!entry) {
+      if (trade?.mint) {
+        this.tradeSeenBeforeCreate.add(trade.mint);
+        while (this.tradeSeenBeforeCreate.size > 10000)
+          this.tradeSeenBeforeCreate.delete(this.tradeSeenBeforeCreate.keys().next().value);
+      }
+      return;
+    }
+    if (trade.side !== 'buy') return;
     if (now - entry.createdAt > this.cfg.windowSec * 1000) return;
     if (trade.signature) {
-      if (entry.signatures.has(trade.signature)) { this.stats.duplicateTradesIgnored++; return; }
-      entry.signatures.add(trade.signature);
+      // Per event, bukan per tx: bundle satu tx berisi banyak buy
+      // sah; duplikat notifikasi mengulang event yang sama persis.
+      const key = `${trade.signature}|${trade.eventIndex ?? ''}|${trade.owner}|${trade.tokens}|${trade.sol}`;
+      if (entry.signatures.has(key)) { this.stats.duplicateTradesIgnored++; return; }
+      entry.signatures.add(key);
     }
     entry.buyTokens += trade.tokens || 0;
     entry.buySol += trade.sol || 0;
@@ -63,6 +78,7 @@ export class BundleTracker {
   lookup(mint, now = Date.now()) {
     const entry = this.byMint.get(mint);
     if (!entry) return { measured: false, reason: 'create_tidak_teramati' };
+    if (entry.createLate) return { measured: false, reason: 'create_tiba_sesudah_trade' };
     if (now - entry.createdAt < this.cfg.windowSec * 1000)
       return { measured: false, reason: 'jendela_belum_selesai' };
     return {
@@ -73,7 +89,7 @@ export class BundleTracker {
       supplyTokens: entry.supplyTokens,
       buySol: +entry.buySol.toFixed(4),
       buyTrades: entry.buyTrades,
-      uniqueBuyers: entry.buyers.size,
+      uniqueBuyers: entry.uniqueBuyersFinal ?? entry.buyers.size,
       creator: entry.creator,
       createdAt: entry.createdAt,
     };
@@ -81,7 +97,12 @@ export class BundleTracker {
   cleanup(now = Date.now()) {
     let removed = 0;
     for (const [mint, entry] of this.byMint) {
-      if (now - entry.createdAt > this.cfg.keepSec * 1000) { this.byMint.delete(mint); removed++; }
+      if (now - entry.createdAt > this.cfg.keepSec * 1000) { this.byMint.delete(mint); removed++; continue; }
+      // Jendela ukur lewat: Set besar tidak perlu disimpan 2 jam.
+      if (now - entry.createdAt > this.cfg.windowSec * 1000 && entry.signatures.size) {
+        entry.uniqueBuyersFinal = entry.buyers.size;
+        entry.signatures.clear(); entry.buyers.clear();
+      }
     }
     while (this.byMint.size > this.cfg.maxTracked) {
       this.byMint.delete(this.byMint.keys().next().value); removed++;

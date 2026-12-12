@@ -16,9 +16,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
-import { parsePumpEvent, parseCreateEvent } from './burst-event.js';
+import { parsePumpEvents, parseCreateEvent } from './burst-event.js';
 import { BundleTracker } from './bundle.js';
-import { parsePumpSwapEvent, parseCreatePoolEvent, parsePoolAccount, PoolMintCache, WSOL_MINT } from './pumpswap.js';
+import { parsePumpSwapEvents, parseCreatePoolEvent, parsePoolAccount, PoolMintCache, WSOL_MINT } from './pumpswap.js';
 import { renderMiniApp } from './miniapp.js';
 import { loadSnapshot, saveSnapshot, summarizePrevious, startMiniAppServer } from './miniapp-state.js';
 import { LiveEngine } from './live.js';
@@ -36,7 +36,30 @@ const DEMO = process.argv.includes('--demo');
 const SMOKE = process.argv.includes('--smoke');
 const dataDir = path.join(ROOT, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
-const append = (file, obj) => fs.appendFileSync(path.join(dataDir, file), JSON.stringify(obj) + '\n');
+// Append log tidak boleh menjatuhkan bot (disk penuh/error IO di
+// tengah stream): kegagalan dicatat maks 1x/menit. Rotasi sederhana
+// >50MB -> .1 (tindih lama) supaya jsonl tidak memenuhi disk VPS
+// pada sesi panjang; cek ukuran berkala, bukan tiap append.
+const appendState = new Map();
+let lastAppendErrorAt = 0;
+const append = (file, obj) => {
+  try {
+    const full = path.join(dataDir, file);
+    const st = appendState.get(file) || { count: 0 };
+    if (++st.count % 1000 === 0) {
+      try {
+        if (fs.statSync(full).size > 50 * 1024 * 1024) fs.renameSync(full, `${full}.1`);
+      } catch { /* file belum ada */ }
+    }
+    appendState.set(file, st);
+    fs.appendFileSync(full, JSON.stringify(obj) + '\n');
+  } catch (e) {
+    if (Date.now() - lastAppendErrorAt > 60000) {
+      lastAppendErrorAt = Date.now();
+      console.log(`[nixon-burst] append log gagal (${file}): ${e.message}`);
+    }
+  }
+};
 
 // Hanya tier awal5 yang tersisa (pilihan user 2026-12-12): semua
 // tier lain (longgar/sedang/ketat/ARC/ketat-umur) dihapus dari kode,
@@ -78,23 +101,17 @@ const previousSession = summarizePrevious(loadSnapshot(snapshotFile), stats.star
 // Mesin kesiapan live DORMANT: paper default, order simulasi tier
 // terpilih (config burst_live) sesudah filter holder/dev/bundler/fee
 // + risk guard. Live hanya user flip DRY_RUN=false + LIVE_CONFIRM.
+// DEMO/SMOKE wajib paper: env live di VPS tidak boleh membuat
+// perintah tes mengirim order sungguhan / memulihkan posisi live.
+const liveEnv = (DEMO || SMOKE) ? { ...process.env, DRY_RUN: 'true' } : process.env;
 const live = new LiveEngine({
   cfg: { ...(cfg.burst_live || {}), stateFile: path.join(dataDir, 'live-state.json') },
-  env: process.env,
+  env: liveEnv,
   log: rec => append('burst-live.jsonl', rec),
   killFile: path.join(dataDir, 'KILL'),
   enrichmentEnabled: !DEMO,
 });
 
-async function notify(text) {
-  const token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chat) { console.log(text); return; }
-  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
-  }).catch(e => { console.log(`[nixon-burst] telegram gagal: ${e.message}`); return null; });
-  if (r && !r.ok) console.log(`[nixon-burst] telegram gagal ${r.status}`);
-}
 
 // Prioritas prefetch RugCheck: hanya mint band MC awal5 yang dekat
 // sinyal (umur teramati mendekati >=60dtk + aktivitas burst), bukan
@@ -128,10 +145,14 @@ function prefetchPriority(det, trade, now) {
 const seenTrades = new Map();
 function isDuplicateTrade(trade) {
   if (!trade.signature) return false;
-  const key = `${trade.signature}|${trade.mint}|${trade.side}|${trade.owner}|${trade.sol}|${trade.tokens}`;
+  const key = `${trade.signature}|${trade.eventIndex ?? ''}|${trade.mint}|${trade.side}|${trade.owner}|${trade.sol}|${trade.tokens}`;
   if (seenTrades.has(key)) return true;
   seenTrades.set(key, Date.now());
   while (seenTrades.size > 20000) seenTrades.delete(seenTrades.keys().next().value);
+  if (seenTrades.size % 5000 === 0) {
+    const cutoff = Date.now() - 600e3;
+    for (const [k, at] of seenTrades) if (at < cutoff) seenTrades.delete(k);
+  }
   return false;
 }
 function processTrade(trade, receivedAt = Date.now()) {
@@ -190,19 +211,33 @@ function memoryInfo() {
     archived: tiers.reduce((a, t) => a + t.book.archivedPositions, 0) };
 }
 function stateJson() {
+  // State PUBLIK Mini App (tanpa auth di IP publik): allowlist hanya
+  // yang dirender UI. Record order mentah (signature/filter/creator),
+  // risk.cfg, variants, bundle, memory TIDAK ikut — laporan kalibrasi
+  // internal tetap lengkap lewat report().
   const elapsedSec = (Date.now() - stats.startedAt) / 1000;
+  const lv = live.state();
+  const trunc = k => k ? `${String(k).slice(0, 4)}…${String(k).slice(-4)}` : null;
   return {
-    play: 'burst-streaming', paper: !live.executor.mode.live, mode: live.executor.mode.live ? 'live' : 'paper', startedAt: stats.startedAt, updatedAt: Date.now(),
+    play: 'burst-streaming', paper: !live.executor.mode.live, mode: live.executor.mode.live ? 'live' : 'paper', startedAt: stats.startedAt, updatedAt: Date.now(), pid: process.pid,
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: stats.pumpswapDecoded, pumpswapUnknownPool: stats.pumpswapUnknownPool, poolCacheSize: poolCache.size, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
-    fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt, memory: memoryInfo(),
+    fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt,
     tiers: tiers.map(t => ({
       name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
-      signalsPerDay: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
-      paper: t.book.stats(), variants: t.book.variantStats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
-      curve20: curve(t.book, 20), curve33: curve(t.book, 33), curve60: curve(t.book, 60),
+      // Ekstrapolasi per hari hanya sesi >=1 jam; sesi pendek angkanya liar.
+      signalsPerDay: elapsedSec >= 3600 ? Math.round(t.signals / elapsedSec * 86400) : null,
+      paper: t.book.stats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
+      curve20: curve(t.book, 20),
     })),
-    live: live.state(), bundle: bundleTracker.state(),
-    previousSession,
+    live: {
+      mode: lv.mode, readiness: { ...lv.readiness, walletPublicKey: trunc(lv.readiness?.walletPublicKey) },
+      balance: { ...lv.balance, walletPublicKey: trunc(lv.balance?.walletPublicKey) },
+      stats: lv.stats, realizedPnlSol: lv.realizedPnlSol,
+      risk: lv.risk ? { tradesToday: lv.risk.tradesToday, dailyPnlSol: lv.risk.dailyPnlSol,
+        open: lv.risk.open, killSwitch: lv.risk.killSwitch, day: lv.risk.day } : null,
+      openPositions: lv.openPositions, closedTrades: lv.closedTrades,
+    },
+    previousSession: previousSession ? { ...previousSession, recentSignals: undefined } : null,
     recentSignals,
   };
 }
@@ -281,63 +316,88 @@ function connect() {
   const ep = endpoints[endpointIdx % endpoints.length];
   stats.endpoint = ep.name;
   console.log(`[nixon-burst] connect ${ep.name} logsSubscribe ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap(decode log)' : PUMPSWAP_FETCH ? 'pump.fun+PumpSwap(fetch)' : 'pump.fun saja (decode log)'}`);
-  ws = new WebSocket(ep.ws);
-  let id = 1;
-  ws.onopen = () => {
+  const thisWs = new WebSocket(ep.ws);
+  ws = thisWs;
+  let id = 1, connNotifications = 0, lastNotificationAt = Date.now();
+  thisWs.onopen = () => {
     reconnectMs = 1000;
     for (const program of (PUMPSWAP_FETCH || PUMPSWAP_LOG) ? [PUMP_FUN, PUMP_SWAP] : [PUMP_FUN])
-      ws.send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'logsSubscribe', params: [{ mentions: [program] }, { commitment: 'processed' }] }));
+      thisWs.send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'logsSubscribe', params: [{ mentions: [program] }, { commitment: 'processed' }] }));
   };
-  ws.onmessage = ev => {
-    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    const value = msg?.params?.result?.value;
-    if (!value || value.err) return;
-    stats.notifications++;
-    // CreateEvent dulu supaya buy awal di tx yang sama masuk jendela
-    // bundle detik pertama; duplikat notifikasi didedupe tracker.
-    const createdEv = parseCreateEvent(value.logs || [], value.signature);
-    if (createdEv) bundleTracker.onCreate(createdEv);
-    const pumpEv = parsePumpEvent(value.logs || [], value.signature);
-    if (pumpEv) { stats.classified++; processTrade(pumpEv); return; }
-    if (PUMPSWAP_LOG) {
-      const created = parseCreatePoolEvent(value.logs || []);
-      if (created) { poolCache.set(created.pool, created); return; }
-      const swapEv = parsePumpSwapEvent(value.logs || [], value.signature);
-      if (swapEv) {
-        stats.classified++; stats.pumpswapDecoded++;
-        const info = poolCache.get(swapEv.pool);
-        if (!info) { stats.pumpswapUnknownPool++; resolvePool(ep.http, swapEv.pool); return; }
-        if (info.quoteMint !== WSOL_MINT) { stats.pumpswapNonSolQuote++; return; }
-        processTrade({ mint: info.baseMint, owner: swapEv.owner, side: swapEv.side,
-          sol: swapEv.sol, tokens: swapEv.tokens, priceSol: swapEv.priceSol,
-          pool: swapEv.pool, poolBaseReservesRaw: swapEv.poolBaseReservesRaw,
-          poolQuoteReservesRaw: swapEv.poolQuoteReservesRaw,
-          virtualQuoteReserves: swapEv.virtualQuoteReserves, feeBps: swapEv.feeBps,
-          slot: null, blockTime: swapEv.timestamp ? swapEv.timestamp * 1000 : null,
-          signature: swapEv.signature, source: 'pumpswap-event' });
+  thisWs.onmessage = ev => {
+    // Satu pesan rusak/error proses tidak boleh menjatuhkan bot.
+    try {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      const value = msg?.params?.result?.value;
+      if (!value || value.err) return;
+      stats.notifications++; connNotifications++; lastNotificationAt = Date.now();
+      // CreateEvent dulu supaya buy awal di tx yang sama masuk jendela
+      // bundle detik pertama; duplikat notifikasi didedupe tracker.
+      const createdEv = parseCreateEvent(value.logs || [], value.signature);
+      if (createdEv) bundleTracker.onCreate(createdEv);
+      // SEMUA trade event tx ini (bundle/multi-buy), bukan pertama saja.
+      const pumpEvs = parsePumpEvents(value.logs || [], value.signature);
+      if (pumpEvs.length) {
+        stats.classified += pumpEvs.length;
+        for (const pumpEv of pumpEvs) processTrade(pumpEv);
         return;
       }
+      if (PUMPSWAP_LOG) {
+        const created = parseCreatePoolEvent(value.logs || []);
+        if (created) poolCache.set(created.pool, created);
+        const swapEvs = parsePumpSwapEvents(value.logs || [], value.signature);
+        if (swapEvs.length) {
+          for (const swapEv of swapEvs) {
+            stats.classified++; stats.pumpswapDecoded++;
+            const info = poolCache.get(swapEv.pool);
+            if (!info) { stats.pumpswapUnknownPool++; resolvePool(ep.http, swapEv.pool); continue; }
+            if (info.quoteMint !== WSOL_MINT) { stats.pumpswapNonSolQuote++; continue; }
+            processTrade({ mint: info.baseMint, owner: swapEv.owner, side: swapEv.side,
+              sol: swapEv.sol, tokens: swapEv.tokens, priceSol: swapEv.priceSol,
+              pool: swapEv.pool, poolBaseReservesRaw: swapEv.poolBaseReservesRaw,
+              poolQuoteReservesRaw: swapEv.poolQuoteReservesRaw,
+              virtualQuoteReserves: swapEv.virtualQuoteReserves, feeBps: swapEv.feeBps,
+              slot: null, blockTime: swapEv.timestamp ? swapEv.timestamp * 1000 : null,
+              signature: swapEv.signature, eventIndex: swapEv.eventIndex, source: 'pumpswap-event' });
+          }
+          return;
+        }
+        if (created) return;
+      }
+      if (!PUMPSWAP_FETCH) return;
+      const side = classifyLogs(value.logs || []);
+      if (!side) return;
+      stats.classified++;
+      if (queue.length >= MAX_QUEUE) { stats.droppedQueue++; return; }
+      queue.push({ signature: value.signature, side, http: ep.http, receivedAt: Date.now() });
+      pumpQueue();
+    } catch (e) {
+      stats.messageErrors = (stats.messageErrors || 0) + 1;
+      if (stats.messageErrors <= 5) console.log(`[nixon-burst] pesan stream gagal diproses: ${e.message}`);
     }
-    if (!PUMPSWAP_FETCH) return;
-    const side = classifyLogs(value.logs || []);
-    if (!side) return;
-    stats.classified++;
-    if (queue.length >= MAX_QUEUE) { stats.droppedQueue++; return; }
-    queue.push({ signature: value.signature, side, http: ep.http, receivedAt: Date.now() });
-    pumpQueue();
   };
-  const before = stats.notifications;
-  setTimeout(() => {
-    if (!stopping && ws && ws.readyState === 1 && stats.notifications === before) {
-      console.log(`[nixon-burst] ${ep.name} diam 20dtk, rotasi endpoint`);
-      try { ws.close(); } catch {}
+  const watchdog = setInterval(() => {
+    if (stopping || ws !== thisWs) { clearInterval(watchdog); return; }
+    const silentMs = Date.now() - lastNotificationAt;
+    // Diam 20 dtk sejak connect (endpoint bisu) atau 60 dtk di tengah
+    // jalan (half-open): tutup supaya reconnect/rotasi.
+    if (thisWs.readyState === 1
+        && ((connNotifications === 0 && silentMs > 20000) || silentMs > 60000)) {
+      console.log(`[nixon-burst] ${ep.name} diam ${Math.round(silentMs / 1000)}dtk, reconnect`);
+      clearInterval(watchdog);
+      try { thisWs.close(); } catch {}
     }
-  }, 20000);
-  ws.onerror = () => { try { ws.close(); } catch {} };
-  ws.onclose = () => {
-    if (stopping) return;
+  }, 10000);
+  watchdog.unref?.();
+  thisWs.onerror = () => { try { thisWs.close(); } catch {} };
+  thisWs.onclose = () => {
+    if (stopping || ws !== thisWs) return;
     console.log(`[nixon-burst] ws putus (${ep.name}), reconnect ${reconnectMs}ms`);
-    endpointIdx++;
+    // Endpoint yang sempat sehat: reconnect endpoint SAMA. Rotasi
+    // hanya bila koneksi tidak pernah mengirim notifikasi (mis.
+    // publicnode menerima subscribe tapi diam) — dulu tiap putus
+    // bergeser ke endpoint diam dan stream mati 20 dtk tiap kali.
+    if (connNotifications === 0) endpointIdx++;
     setTimeout(connect, reconnectMs);
     reconnectMs = Math.min(reconnectMs * 2, 30000);
   };
@@ -373,7 +433,11 @@ console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-r
 }
 startMiniAppServer({ port: cfg.miniapp_port ?? 8788, stateJson, render: renderMiniApp });
 setInterval(() => { // snapshot untuk restart berikut; hanya sesudah feed hidup supaya restart cepat beruntun tidak menimpa data sesi lalu dengan sesi kosong
-  if (stats.notifications > 0) { try { saveSnapshot(snapshotFile, stateJson()); } catch (e) { console.log(`[nixon-burst] snapshot miniapp gagal: ${e.message}`); } }
+  // Jangan timpa snapshot sesi sebelumnya yang kaya dengan sesi baru
+  // yang masih kosong (sinyal pertama butuh umur teramati >=60 dtk):
+  // tulis hanya sesudah ada sinyal atau sesi berjalan >3 menit.
+  const totalSignals = tiers.reduce((a, t) => a + t.signals, 0);
+  if (totalSignals > 0 || Date.now() - stats.startedAt > 180000) { try { saveSnapshot(snapshotFile, stateJson()); } catch (e) { console.log(`[nixon-burst] snapshot miniapp gagal: ${e.message}`); } }
 }, 10000);
 setInterval(() => { // cleanup berkala: buang mint selesai screening/sepi
   let removed = 0;
@@ -382,8 +446,30 @@ setInterval(() => { // cleanup berkala: buang mint selesai screening/sepi
   removed += bundleTracker.cleanup().removed;
   if (removed) console.log(`[nixon-burst] cleanup RAM: ${removed} state mint dibuang, rss ${memoryInfo().rssMb}MB heap ${memoryInfo().heapUsedMb}MB`);
 }, (cfg.burst_memory?.cleanupSec ?? 30) * 1000);
-setInterval(() => { live.sweep(); for (const t of tiers) t.det.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); }, 5000);
-setInterval(() => report(false), (cfg.burst_report_sec ?? 600) * 1000);
+setInterval(() => { try { live.sweep(); for (const t of tiers) t.det.sweep(); for (const t of tiers) for (const ex of t.book.sweep()) append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex }); } catch (e) { console.log(`[nixon-burst] sweep gagal: ${e.message}`); } }, 5000);
+setInterval(() => { try { report(false); } catch (e) { console.log(`[nixon-burst] report gagal: ${e.message}`); } }, (cfg.burst_report_sec ?? 600) * 1000);
+// Lock single-instance: dua proses = dobel buy + rebutan state.
+if (!DEMO && !SMOKE) {
+  const lockFile = path.join(ROOT, 'data', 'nixon.lock');
+  try {
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+    const oldPid = Number(fs.readFileSync(lockFile, 'utf8'));
+    let alive = false;
+    if (oldPid && oldPid !== process.pid) {
+      try { process.kill(oldPid, 0); alive = true; } catch {}
+    }
+    if (alive) { console.error(`[nixon-burst] proses lain jalan (pid ${oldPid}), keluar`); process.exit(1); }
+    fs.writeFileSync(lockFile, String(process.pid));
+  } catch (e) { console.log(`[nixon-burst] lockfile gagal: ${e.message}`); }
+}
+for (const sigName of ['SIGTERM', 'SIGINT']) {
+  process.on(sigName, () => {
+    stopping = true;
+    try { live._persistLiveState(); } catch {}
+    try { ws?.close(); } catch {}
+    process.exit(0);
+  });
+}
 connect();
 if (SMOKE) {
   const sec = Number(process.env.SMOKE_SEC || 25);
