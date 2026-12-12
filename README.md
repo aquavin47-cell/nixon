@@ -70,8 +70,17 @@ posisi live + risk harian dipersist ke `data/live-state.json`
 (restart memulihkan posisi lewat deadline sebagai exitPending dan
 cap harian tidak reset), exit timer tepat deadline, notifikasi
 stream duplikat didedupe, `.env` menang atas env proses lama.
-Sisa risiko jujur: sell pumpportal 100% menjual seluruh saldo mint
-itu di wallet (termasuk sisa lama bila ada), dan PnL delta nyata
+Fix sell 0x1786 (SellZeroAmount) 2026-12-13: sell membaca saldo
+token nyata dulu — saldo 0 berhenti tanpa kirim tx amount 0 dan
+catatan ditutup berlabel alreadyEmpty (kecuali buy belum
+terkonfirmasi: posisi ditahan, buy dicek dulu); saldo >0 dijual
+amount UI eksak dari saldo (bukan "100%"), pool sell `auto`
+(token bisa sudah migrasi PumpSwap), slippage sell naik tiap
+retry (15/25/40/60/90%), dan total percobaan sell dibatasi
+(`sellMaxTotalAttempts` 25) lalu ditandai sellExhausted untuk
+close manual — tidak retry tiap 5 detik selamanya.
+Sisa risiko jujur: sell menjual seluruh saldo mint itu di wallet
+(termasuk sisa lama bila ada), dan PnL delta nyata
 memasukkan rent akun token yang baru kembali sesudah claim manual.
 
 ## Claim manual rent (terpisah, tidak otomatis)

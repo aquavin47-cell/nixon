@@ -6,7 +6,7 @@ import { base58 } from '../src/burst-event.js';
 import {
   parseSecretKey, walletFromEnv, signSerializedTx, liveMode, LIVE_CONFIRM_PHRASE,
   summarizeRugCheck, evaluateFilters, RiskGuard, Executor, LiveEngine,
-  FilterComparison, filterReasonKey,
+  FilterComparison, filterReasonKey, formatTokenUiAmount,
 } from '../src/live.js';
 
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
@@ -596,3 +596,90 @@ console.log(`live.test sell-retry PASS ${n} check`);
   }
 }
 console.log(`live.test audit PASS ${n} check`);
+
+// Fix 0x1786 SellZeroAmount + audit ulang jalur live 2026-12-13
+{
+  ok(formatTokenUiAmount(123456789n, 6) === '123.456789', 'format UI amount eksak');
+  ok(formatTokenUiAmount(1000000n, 6) === '1', 'format UI amount bulat');
+  ok(formatTokenUiAmount(5n, 6) === '0.000005', 'format UI amount kecil');
+  const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
+    SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]),
+    SOLANA_RPC_URL: 'https://rpc.example' };
+  // Executor sell saldo nol: berhenti sebelum PumpPortal (tanpa 0x1786)
+  {
+    let portalCalls = 0;
+    const ex = new Executor({ env: liveEnv, fetchFn: async url => {
+      if (String(url).includes('pumpportal')) { portalCalls++; throw new Error('tidak boleh dipanggil'); }
+      return { ok: true, json: async () => ({ result: { value: [
+        { account: { data: { parsed: { info: { tokenAmount: { amount: '0', decimals: 6 } } } } } }] } }) };
+    } });
+    let err = null;
+    try { await ex.execute('sell', 'MintKosong111'); } catch (e) { err = e; }
+    ok(err?.sellZeroBalance && portalCalls === 0,
+      'sell saldo nol: sell_zero_balance tanpa kirim tx 0 amount');
+  }
+  const mkLive = (logs, cfg = {}) => {
+    const eng = new LiveEngine({ cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 20,
+      sellRetryAttempts: 5, sellRetryDelayMs: 0, ...cfg },
+      env: liveEnv, log: r => logs.push(r), enrichmentEnabled: false,
+      fetchFn: async () => ({ ok: true, json: async () => ({ result: { value: 500000000 } }) }) });
+    clearInterval(eng._balanceTimer);
+    return eng;
+  };
+  const addPos = (eng, mint, extra = {}) => {
+    const pos = { mint, tier: 'awal5', openedAt: Date.now() - 21000,
+      entryPriceSol: 1e-7, entryMcSol: 100, sizeSol: 0.1,
+      order: { simulated: false, action: 'buy', mint, signature: 'buySig' }, ...extra };
+    eng.positions.set(mint, pos); eng.risk.recordOpen(mint, 0.1);
+    eng.stream.set(mint, { cumVolumeSol: 0, buyers: new Map(),
+      lastPriceSol: 1.1e-7, lastAt: Date.now() });
+    return pos;
+  };
+  // Saldo kosong + buy terkonfirmasi: tutup sekali, tanpa retry
+  {
+    const logs = []; const eng = mkLive(logs); let calls = 0;
+    eng.executor.execute = async () => { calls++;
+      const e = new Error('sell: saldo token wallet 0'); e.sellZeroBalance = true; throw e; };
+    const pos = addPos(eng, 'MintZeroClose111111111111111111111111');
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(calls === 1 && rec.event === 'order_exit' && rec.order.alreadyEmpty
+      && !eng.positions.has(pos.mint) && eng.stats.sellZeroBalance === 1,
+      'saldo kosong: catatan ditutup alreadyEmpty tanpa retry 0x1786');
+  }
+  // Saldo kosong tapi buy belum terkonfirmasi: JANGAN tutup
+  {
+    const logs = []; const eng = mkLive(logs);
+    eng.executor.execute = async () => { const e = new Error('saldo 0');
+      e.sellZeroBalance = true; throw e; };
+    eng.executor.confirmSignature = async () => ({ status: 'timeout' });
+    const pos = addPos(eng, 'MintZeroUnconf11111111111111111111111', { buyUnconfirmed: true });
+    const rec = await eng._close(pos, 1.1e-7, 'time');
+    ok(rec === null && eng.positions.has(pos.mint) && pos.exitPending
+      && !logs.some(l => l.event === 'order_exit'),
+      'saldo 0 + buy unconfirmed: posisi tidak ditutup (buy bisa mendarat)');
+  }
+  // Slippage sell naik tiap retry
+  {
+    const logs = []; const eng = mkLive(logs); const slips = [];
+    eng.executor.execute = async (action, mint, opts) => { slips.push(opts.slippagePct);
+      if (slips.length < 3) throw new Error('rpc send: custom program error: 0x1787');
+      return { simulated: false, action, mint, signature: 'sellSlipSig' }; };
+    const pos = addPos(eng, 'MintSlipEsc11111111111111111111111111');
+    await eng._close(pos, 1.1e-7, 'time');
+    ok(JSON.stringify(slips) === '[15,25,40]', 'slippage sell eskalasi 15->25->40');
+  }
+  // Error persisten: berhenti di batas total, tandai manual
+  {
+    const logs = []; const eng = mkLive(logs, { sellRetryAttempts: 2, sellMaxTotalAttempts: 3 });
+    eng.executor.execute = async () => { throw new Error('rpc send: pool tutup'); };
+    const pos = addPos(eng, 'MintExhaust1111111111111111111111111');
+    await eng._close(pos, 1.1e-7, 'time');
+    pos.nextSellRetryAt = Date.now() - 1; eng.sweep();
+    await new Promise(r => setTimeout(r, 10));
+    ok(pos.sellExhausted && eng.positions.has(pos.mint)
+      && logs.some(l => l.event === 'sell_exhausted_manual_close')
+      && eng.state().openPositions[0].sellExhausted === true,
+      'sell persisten gagal: berhenti di batas total, label manual');
+  }
+}
+console.log(`live.test sell-zero PASS ${n} check`);

@@ -15,6 +15,21 @@ export function mcSolFromPrice(priceSol) {
   return priceSol ? +(priceSol * 1e9).toFixed(2) : null;
 }
 
+// Raw token -> string UI eksak (tanpa float): amount PumpPortal
+// denominatedInSol=false adalah jumlah token UI, BUKAN raw.
+export function formatTokenUiAmount(raw, decimals = 6) {
+  const digits = BigInt(raw).toString().padStart(decimals + 1, '0');
+  if (!decimals) return digits;
+  const whole = digits.slice(0, -decimals);
+  const frac = digits.slice(-decimals).replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : whole;
+}
+export function sellZeroBalanceError(mint) {
+  const e = new Error(`sell ${mint}: saldo token wallet 0 (sudah kosong/terjual), tidak ada yang dijual`);
+  e.code = 'sell_zero_balance'; e.sellZeroBalance = true;
+  return e;
+}
+
 const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 export function base58Decode(str) {
   let n = 0n;
@@ -377,18 +392,25 @@ export class Executor {
     }
     return null;
   }
-  // Saldo token raw sebenarnya di wallet (untuk sell Jupiter: jumlah
-  // estimasi dari harga entry bisa salah desimal/jumlah diterima).
-  async tokenBalanceRaw(mint) {
+  // Saldo token sebenarnya di wallet (raw + desimal). Sell WAJIB
+  // memakai ini, bukan estimasi harga entry dan bukan "100%" yang
+  // di-resolve PumpPortal terhadap saldo yang bisa sudah nol
+  // (error pump.fun 6022/0x1786 SellZeroAmount, live 2026-12-13:
+  // dua posisi saldo wallet-nya memang 0, retry 5x+sweep mengulang
+  // error yang sama selamanya).
+  async tokenBalance(mint) {
     const res = await this._rpc('getTokenAccountsByOwner',
-      [this.wallet().publicKey, { mint }, { encoding: 'jsonParsed' }], 10000);
-    let total = 0n;
+      [this.wallet().publicKey, { mint },
+        { encoding: 'jsonParsed', commitment: 'confirmed' }], 10000);
+    let total = 0n, decimals = null;
     for (const a of res?.value || []) {
-      const amt = a?.account?.data?.parsed?.info?.tokenAmount?.amount;
-      if (amt != null) total += BigInt(amt);
+      const ta = a?.account?.data?.parsed?.info?.tokenAmount;
+      if (ta?.amount != null) total += BigInt(ta.amount);
+      if (ta?.decimals != null) decimals = ta.decimals;
     }
-    return total;
+    return { raw: total, decimals: decimals ?? 6 };
   }
+  async tokenBalanceRaw(mint) { return (await this.tokenBalance(mint)).raw; }
   async _sendSigned(txBytes) {
     const signed = signSerializedTx(txBytes, this.wallet());
     // Signature diketahui lokal SEBELUM kirim (signature pertama tx):
@@ -426,20 +448,25 @@ export class Executor {
     }
     return { signature: j.result || signature, confirmation: null };
   }
-  async _pumpportal(action, mint, amount, denominatedInSol) {
+  async _pumpportal(action, mint, amount, denominatedInSol, slippagePct = null) {
     const r = await this.fetchFn('https://pumpportal.fun/api/trade-local', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         publicKey: this.wallet().publicKey, action, mint, amount,
         denominatedInSol: denominatedInSol ? 'true' : 'false',
-        slippage: this.cfg.slippagePct, priorityFee: this.cfg.priorityFeeSol, pool: 'pump',
+        slippage: slippagePct ?? this.cfg.slippagePct,
+        priorityFee: this.cfg.priorityFeeSol,
+        // Sell 'auto': token bisa sudah migrasi ke PumpSwap dalam
+        // 20 dtk hold; pool 'pump' memaksa bonding curve yang sudah
+        // tutup. Buy tetap 'pump' (universe bonding curve).
+        pool: action === 'sell' ? 'auto' : 'pump',
       }),
       signal: AbortSignal.timeout(15000),
     });
     if (!r.ok) throw new Error(`pumpportal http ${r.status}: ${(await r.text()).slice(0, 200)}`);
     return this._sendSigned(Buffer.from(await r.arrayBuffer()));
   }
-  async _jupiter(action, mint, amountSol, tokenAmountRaw) {
+  async _jupiter(action, mint, amountSol, tokenAmountRaw, slippagePct = null) {
     const SOL = 'So11111111111111111111111111111111111111112';
     const inputMint = action === 'buy' ? SOL : mint;
     const outputMint = action === 'buy' ? mint : SOL;
@@ -449,9 +476,9 @@ export class Executor {
       // Sell jumlah saldo sebenarnya, bukan estimasi harga entry.
       const bal = await this.tokenBalanceRaw(mint).catch(() => null);
       amt = bal != null && bal > 0n ? Number(bal) : Math.round(tokenAmountRaw);
-      if (!(amt > 0)) throw new Error('sell jupiter: saldo token 0/tidak terbaca');
+      if (!(amt > 0)) throw sellZeroBalanceError(mint);
     }
-    const q = await this.fetchFn(`https://lite-api.jup.ag/swap/v1/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amt}&slippageBps=${Math.round(this.cfg.slippagePct * 100)}`,
+    const q = await this.fetchFn(`https://lite-api.jup.ag/swap/v1/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amt}&slippageBps=${Math.round((slippagePct ?? this.cfg.slippagePct) * 100)}`,
       { signal: AbortSignal.timeout(15000) });
     if (!q.ok) throw new Error(`jupiter quote http ${q.status}`);
     const quote = await q.json();
@@ -465,14 +492,27 @@ export class Executor {
     return this._sendSigned(Buffer.from(swapTransaction, 'base64'));
   }
   // amount: buy = SOL; sell = persen string (pumpportal) / token raw (jupiter)
-  async execute(action, mint, { amountSol = null, tokenAmountRaw = null } = {}) {
+  async execute(action, mint, { amountSol = null, tokenAmountRaw = null, slippagePct = null } = {}) {
     if (!this.mode.live)
       return { simulated: true, dryRun: this.mode.dryRun, route: this.cfg.route, action, mint, amountSol };
     if (!this.wallet()) throw new Error('live tapi SOLANA_PRIVATE_KEY tidak ada/tidak valid di env');
+    let sellAmount = null, sellBalanceRaw = null;
+    if (action === 'sell' && this.cfg.route !== 'jupiter') {
+      // Baca saldo nyata dulu: nol = berhenti (bukan kirim sell 0
+      // yang pasti gagal 0x1786); >0 = amount UI eksak dari saldo,
+      // bukan "100%". RPC gagal baca: fallback "100%" lama.
+      const bal = await this.tokenBalance(mint).catch(() => null);
+      if (bal) {
+        if (bal.raw <= 0n) throw sellZeroBalanceError(mint);
+        sellBalanceRaw = bal.raw.toString();
+        sellAmount = formatTokenUiAmount(bal.raw, bal.decimals);
+      }
+    }
     const sent = this.cfg.route === 'jupiter'
-      ? await this._jupiter(action, mint, amountSol, tokenAmountRaw)
+      ? await this._jupiter(action, mint, amountSol, tokenAmountRaw, slippagePct)
       : await this._pumpportal(action, mint,
-          action === 'buy' ? amountSol : '100%', action === 'buy');
+          action === 'buy' ? amountSol : (sellAmount ?? '100%'),
+          action === 'buy', slippagePct);
     const signature = sent?.signature || null;
     if (!signature) throw new Error(`${action} live terkirim tanpa signature`);
     // Konfirmasi on-chain: tx gagal (slippage/blockhash) = error,
@@ -490,6 +530,7 @@ export class Executor {
     const solDelta = confirmation === 'confirmed'
       ? await this.txSolDelta(signature).catch(() => null) : null;
     return { simulated: false, route: this.cfg.route, action, mint, amountSol,
+      sellAmount, sellBalanceRaw, slippagePct: slippagePct ?? this.cfg.slippagePct,
       signature, confirmation, solDelta,
       ...(sent.sendError ? { sendError: sent.sendError } : {}) };
   }
@@ -647,6 +688,14 @@ export class LiveEngine {
       // sell. Semua retry gagal -> posisi tetap terbuka berlabel
       // exitPending dan sweep mencoba lagi berkala.
       sellRetryAttempts: 5, sellRetryDelayMs: 1000, sellRetrySweepDelayMs: 5000,
+      // Batas TOTAL percobaan sell lintas sweep: error persisten
+      // (mis. pool tutup) tidak di-retry tiap 5 dtk selamanya;
+      // sesudah batas posisi ditandai sellExhausted = close manual.
+      sellMaxTotalAttempts: 25,
+      // Slippage sell naik tiap retry: 15% yang gagal karena harga
+      // jatuh (TooLittleSolReceived) tidak akan berhasil diulang
+      // persis sama. Exit mekanis mengutamakan fill.
+      sellSlippageStepsPct: [15, 25, 40, 60, 90],
       // Persistensi posisi LIVE + risk harian ke disk: restart tidak
       // lagi menghilangkan posisi terbuka (token tertinggal tanpa
       // exit) dan tidak mereset cap harian. Paper tidak dipersist.
@@ -669,7 +718,7 @@ export class LiveEngine {
     this.enrichCache = new Map();
     this.prefetchInFlight = new Set(); this.prefetchQueue = []; // {mint,priority,at}
     this.prefetchPausedUntil = 0; this._enrichInFlight = new Map();
-    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0 };
+    this.stats = { candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0, sellZeroBalance: 0, sellExhausted: 0 };
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
@@ -704,6 +753,7 @@ export class LiveEngine {
           sellAttempts: p.sellAttempts || 0, lastSellError: p.lastSellError || null,
           nextSellRetryAt: p.nextSellRetryAt || null,
           pendingSell: p.pendingSell || null, pendingSellAt: p.pendingSellAt || null,
+          sellExhausted: !!p.sellExhausted,
         })),
         risk: { day: this.risk.day, dailyPnlSol: this.risk.dailyPnlSol,
           tradesToday: this.risk.tradesToday,
@@ -1004,6 +1054,7 @@ export class LiveEngine {
   // order_exit/recordClose/PnL, sweep mencoba lagi berkala.
   async _close(pos, priceSol, reason, now = Date.now()) {
     if (!this.positions.has(pos.mint) || pos.closing) return null;
+    if (pos.sellExhausted) return null;
     pos.closing = true;
     pos.exitReason = pos.exitReason || reason;
     try {
@@ -1036,10 +1087,13 @@ export class LiveEngine {
           pos.pendingSell = null; pos.pendingSellAt = null;
         }
       }
+      let zeroBalance = false;
       for (let i = 0; !order && i < attempts; i++) {
         try {
+          const steps = this.cfg.sellSlippageStepsPct || [15, 25, 40, 60, 90];
+          const slip = steps[Math.min((pos.sellAttempts || 0), steps.length - 1)];
           order = await this.executor.execute('sell', pos.mint, {
-            amountSol: null,
+            amountSol: null, slippagePct: slip,
             tokenAmountRaw: (pos.sizeSol / pos.entryPriceSol) * 1e6,
           });
           if (isLive && !order?.signature)
@@ -1058,6 +1112,31 @@ export class LiveEngine {
           break;
         } catch (e) {
           order = null; lastErr = e;
+          if (e.sellZeroBalance || e.code === 'sell_zero_balance'
+              || /0x1786|SellZeroAmount|Custom.: ?6022/.test(String(e.message || e))) {
+            if (pos.buyUnconfirmed) {
+              // Buy belum terkonfirmasi: saldo 0 bisa berarti buy
+              // belum mendarat, BUKAN sudah terjual. Jangan tutup
+              // catatan; cek buy dulu, coba lagi via sweep.
+              pos.exitPending = true;
+              pos.nextSellRetryAt = Date.now() + (this.cfg.sellRetrySweepDelayMs ?? 5000);
+              this._rec('sell_zero_balance_buy_unconfirmed', { mint: pos.mint, tier: pos.tier });
+              this._checkBuyConfirmation(pos).catch(() => {});
+              this._persistLiveState();
+              return null;
+            }
+            // Saldo memang kosong (sudah terjual manual / sell
+            // sebelumnya mendarat tanpa konfirmasi / buy gagal):
+            // tidak ada yang bisa dijual, retry hanya mengulang
+            // 0x1786. Tutup catatan berlabel alreadyEmpty.
+            zeroBalance = true; this.stats.sellZeroBalance++;
+            order = { simulated: false, route: this.executor.cfg.route,
+              action: 'sell', mint: pos.mint, signature: null,
+              alreadyEmpty: true, confirmation: 'already_empty', solDelta: null };
+            this._rec('sell_zero_balance_closed', { mint: pos.mint, tier: pos.tier,
+              sellAttempts: pos.sellAttempts || 0 });
+            break;
+          }
           pos.sellAttempts = (pos.sellAttempts || 0) + 1;
           pos.lastSellError = String(e.message || e).slice(0, 300);
           this.stats.sellFailures++;
@@ -1073,6 +1152,15 @@ export class LiveEngine {
       }
       if (!order) {
         pos.exitPending = true;
+        if ((pos.sellAttempts || 0) >= (this.cfg.sellMaxTotalAttempts ?? 25)) {
+          pos.sellExhausted = true; this.stats.sellExhausted++;
+          pos.nextSellRetryAt = null;
+          this._err('sell', pos.mint, lastErr || new Error('sell gagal tanpa error'));
+          this._rec('sell_exhausted_manual_close', { mint: pos.mint, tier: pos.tier,
+            sellAttempts: pos.sellAttempts, error: pos.lastSellError });
+          this._persistLiveState();
+          return null;
+        }
         pos.nextSellRetryAt = Date.now() + (this.cfg.sellRetrySweepDelayMs ?? 5000);
         this._err('sell', pos.mint, lastErr || new Error('sell gagal tanpa error'));
         this._rec('sell_failed_position_kept_open', { mint: pos.mint, tier: pos.tier,
@@ -1118,6 +1206,7 @@ export class LiveEngine {
         pnlSol: +pnlSol.toFixed(6), sizeSol: pos.sizeSol, order,
         sellAttempts: pos.sellAttempts || 0,
         pnlModel: actualPnl != null ? 'actual_wallet_sol_delta'
+          : zeroBalance ? 'sell_zero_balance_stream_model_not_actual_fill'
           : 'stream_price_cost_model_not_actual_fill' });
     } finally {
       if (this.positions.has(pos.mint)) pos.closing = false;
@@ -1177,7 +1266,7 @@ export class LiveEngine {
       }
       // Sell live gagal semua retry: posisi tetap terbuka, sweep
       // mencoba lagi sesudah jadwal retry (harga stream terakhir).
-      if (pos.exitPending) {
+      if (pos.exitPending && !pos.sellExhausted) {
         if (now >= (pos.nextSellRetryAt || 0)) {
           const price = this.stream.get(pos.mint)?.lastPriceSol || pos.entryPriceSol;
           this._close(pos, price, pos.exitReason || 'time_last_known', now)
@@ -1202,6 +1291,7 @@ export class LiveEngine {
         lastSellError: p.lastSellError || null,
         buyUnconfirmed: !!p.buyUnconfirmed,
         pendingSellSignature: p.pendingSell?.signature || null,
+        sellExhausted: !!p.sellExhausted,
         restored: !!p.restored,
         ageSec: +Math.max(0, (now - p.openedAt) / 1000).toFixed(1),
         exitInSec: +Math.max(0, this.cfg.exitSec - (now - p.openedAt) / 1000).toFixed(1),

@@ -105,7 +105,15 @@
     "sellRetryAttempts": 5,
     "sellRetryDelayMs": 1000,
     "sellRetrySweepDelayMs": 5000,
-    "pendingSellMaxWaitSec": 90
+    "pendingSellMaxWaitSec": 90,
+    "sellMaxTotalAttempts": 25,
+    "sellSlippageStepsPct": [
+      15,
+      25,
+      40,
+      60,
+      90
+    ]
   },
   "burst_continuation": {
     "continuationSec": 3,
