@@ -27,13 +27,19 @@ bisa menghapus file. Data paper lama di VPS tidak dibaca lagi.
   pertama terlihat di stream sesi ini (bukan launch baru; batas bawah
   umur token) dan MC 30-300 SOL (harga x suplai 1 miliar). Dicatat
   terkontrol di kalibrasi/Mini App (kandidat, tertolak umur/MC, sinyal,
-  WR/expectancy exit 33/60 + varian TP/SL) kandidat order simulasi live-readiness, paper default.
+  WR/expectancy exit 20 shadow/33/60 + varian TP/SL) kandidat order simulasi live-readiness, paper default.
 - Anti-stale: sinyal semua tier hanya diterbitkan bila aktivitas
   berlanjut sesudah trigger — minimal 2 trade tambahan dalam 3 detik
   (config `burst_continuation`), minimal 1 buy dan net buy lanjutan
   tidak negatif. Entry memakai harga trade konfirmasi; kandidat tanpa
   lanjutan tertolak dan terhitung `rejectedNoContinuation`.
-- Paper exit 33 dan 60 detik, size 0,1 SOL, biaya pulang-pergi 3%.
+- Paper exit 20 detik (shadow pembanding saja, ditambah 2026-12-12
+  atas persetujuan user sesudah sesi pagi expectancy negatif;
+  exit order/live tetap 33 detik), 33 dan 60 detik, size 0,1 SOL,
+  biaya pulang-pergi 3%. Statistik exit yang sudah tertutup tampil
+  walau posisi paper belum selesai semua horizon, jadi angka 20
+  detik terbaca di detik ke-20. Mini App menampilkan baris Exit 20s
+  (shadow) + kolom WR/Exp/PnL 20s di ringkasan.
 - Hemat RAM (config `burst_memory`): cleanup tiap 30 detik membuang
   state mint selesai screening/sepi >180 detik (jendela+cooldown
   sudah lewat), cap 4.000 mint terlacak per tier (evict terlama),

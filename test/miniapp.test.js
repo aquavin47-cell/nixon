@@ -8,6 +8,7 @@ const state = {
     name, cfg: { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 }, filterStats: { candidates: 5, rejectedAge: 1, rejectedMcLow: 0, rejectedMcHigh: 0, rejectedNoContinuation: 1 },
     signals: 3, uniqueMints: 3, signalsPerDay: 72, open: 1,
     paper: {
+      exit20s: { n: 2, wr: 0.5, expectancyNetPct: 2.0, totalPnlSol: 0.04, stale: 1 },
       exit33s: { n: 2, wr: 0.5, expectancyNetPct: 1.2, totalPnlSol: 0.024 },
       exit60s: { n: 2, wr: 0.5, expectancyNetPct: -0.5, totalPnlSol: -0.01 },
     },
@@ -34,6 +35,8 @@ assert.match(html, /15000/);
 assert.match(html, /Pengungkapan risiko/);
 assert.match(html, /Kesiapan live \(dormant\)/);
 assert.match(html, /Perbandingan filter \(shadow paper\)/);
+assert.match(html, /Exit 20s \(shadow\)/);
+assert.match(html, /WR 20s/);
 assert.match(html, /filtercmp/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);

@@ -36,7 +36,8 @@ ok(sig2 === null, 'buy share rendah tidak sinyal');
 const book = new PaperBook({ roundTripCostPct: 3 });
 book.openSignal({ mint: 'M', at: 0, entryPriceSol: 1e-6 });
 const ex1 = book.onTrade({ mint: 'M', priceSol: 1.1e-6 }, 34000).filter(e => e.kind === 'time');
-ok(ex1.length === 1 && ex1[0].sec === 33 && Math.abs(ex1[0].netPct - 7) < 0.01, 'exit 33 net');
+ok(ex1.length === 2 && ex1.some(e => e.sec === 20) && ex1.some(e => e.sec === 33 && Math.abs(e.netPct - 7) < 0.01), 'exit 20 shadow + 33 net');
+ok(book.stats().exit20s.n === 1, 'stats exit20 tampil sebelum posisi selesai');
 const ex2 = book.onTrade({ mint: 'M', priceSol: 0.9e-6 }, 61000).filter(e => e.kind === 'time');
 ok(ex2.length === 1 && ex2[0].sec === 60 && ex2[0].netPct < 0, 'exit 60 rugi');
 ok(book.stats().exit33s.n === 1, 'stats');
@@ -46,7 +47,7 @@ ok(book2.cfg.sizeSol === 0.1, 'size default 0.1 SOL');
 book2.openSignal({ mint: 'Z', at: 0, entryPriceSol: 1 });
 book2.onTrade({ mint: 'Z', priceSol: 1.2 }, 5000);
 const swept = book2.sweep(100000).filter(e => e.kind === 'time');
-ok(swept.length === 2 && swept.every(e => e.stale && e.priceSol === 1.2 && e.pnlSol != null), 'sweep pakai harga terakhir, stale dilabeli, PnL dihitung');
+ok(swept.length === 3 && swept.every(e => e.stale && e.priceSol === 1.2 && e.pnlSol != null), 'sweep pakai harga terakhir, stale dilabeli, PnL dihitung');
 ok(Math.abs(swept[0].netPct - 17) < 0.01 && Math.abs(swept[0].pnlSol - 0.017) < 1e-9, 'pnl size 0.1 dari harga terakhir');
 ok(book2.stats().exit33s.n === 1 && book2.stats().exit33s.stale === 1 && book2.stats().exit33s.fresh.n === 0, 'stats stale terpisah tapi terhitung');
 

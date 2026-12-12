@@ -1,4 +1,5 @@
-// Detektor burst buy sub-menit + paper exit 33/60 detik.
+// Detektor burst buy sub-menit + paper exit 20 (shadow)/33/60 detik.
+// Exit 20 hanya pembanding paper; exit order/live tetap 33 detik.
 // Varian TP/SL shadow dinilai dari stream yang sama (bukan aturan utama)
 // supaya pilihan TP/SL vs time-exit diputuskan dari data, bukan tebakan.
 export class BurstDetector {
@@ -177,7 +178,7 @@ export const DEFAULT_TPSL_VARIANTS = [
 export class PaperBook {
   constructor(cfg = {}) {
     this.cfg = {
-      sizeSol: 0.1, exitsSec: [33, 60], roundTripCostPct: 3,
+      sizeSol: 0.1, exitsSec: [20, 33, 60], roundTripCostPct: 3,
       // Grace menunggu trade pertama sesudah deadline sebelum memakai
       // harga terakhir yang diketahui.
       exitGraceSec: 10,
@@ -370,7 +371,7 @@ export class PaperBook {
   stats() {
     const out = {};
     for (const sec of this.cfg.exitsSec) {
-      const xs = this.done.map(p => p.exits[sec]).filter(e => e && e.pnlSol != null);
+      const xs = this.done.concat(this.open).map(p => p.exits[sec]).filter(e => e && e.pnlSol != null);
       out[`exit${sec}s`] = this._summarize(xs, this.archive.exits[sec] || null);
     }
     return out;
@@ -378,7 +379,7 @@ export class PaperBook {
   variantStats() {
     const out = {};
     for (const v of this.cfg.tpslVariants) {
-      const xs = this.done.map(p => p.variants[v.name]).filter(e => e && e.pnlSol != null);
+      const xs = this.done.concat(this.open).map(p => p.variants[v.name]).filter(e => e && e.pnlSol != null);
       const a = this.archive.variants[v.name] || null;
       out[v.name] = {
         ...this._summarize(xs, a),

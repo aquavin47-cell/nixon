@@ -40,13 +40,13 @@ svg{width:100%;height:64px;display:block;margin-top:10px}
 </style></head><body><main class="wrap">
 <section class="hero"><div class="eyebrow">Solana · Pump.fun / PumpSwap · Streaming</div>
 <h1>NIXON <span>BURST</span></h1>
-<p class="sub">Deteksi ledakan beli sub-menit secara real-time, hanya tier awal5 entry awal 5 detik (live-readiness), dengan konfirmasi aktivitas berlanjut anti-stale dari stream yang sama. Setiap sinyal dinilai dengan exit paper 33 dan 60 detik sesudah biaya pulang-pergi.</p>
+<p class="sub">Deteksi ledakan beli sub-menit secara real-time, hanya tier awal5 entry awal 5 detik (live-readiness), dengan konfirmasi aktivitas berlanjut anti-stale dari stream yang sama. Setiap sinyal dinilai dengan exit paper 20 detik (shadow pembanding), 33 dan 60 detik sesudah biaya pulang-pergi.</p>
 <span class="badge">PAPER TRADING — bukan live, bukan janji profit</span>
 <p class="s"><span class="live">Live feed</span> · diperbarui tiap 15 detik · <span id="updated"></span></p></section>
 <section class="grid" id="kpis"></section>
 <h2>Tier awal5</h2><section class="tiers" id="tiers"></section>
-<h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
-<p class="s">*Ekstrapolasi dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
+<h2>Ringkasan performa paper</h2><div class="scroll"><table><thead><tr><th>Ambang</th><th>Sinyal</th><th>Trade/hari*</th><th>WR 20s*</th><th>Exp 20s*</th><th>PnL 20s*</th><th>WR 33s</th><th>Exp 33s</th><th>PnL 33s</th><th>WR 60s</th><th>Exp 60s</th><th>PnL 60s</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="s">*Exit 20s shadow pembanding saja, exit order tetap 33s. Ekstrapolasi trade/hari dari waktu jalan sesi ini; sesi pendek sangat tidak stabil. Expectancy dan PnL sesudah biaya model, memakai harga trade terakhir — bukan quote yang bisa dieksekusi, slippage size sendiri belum dimodelkan.</p>
 <h2>Kesiapan live (dormant)</h2><section class="grid" id="live"></section>
 <h2>Perbandingan filter (shadow paper)</h2><div class="scroll"><table><thead><tr><th>Kelompok</th><th>n</th><th>WR</th><th>Exp 33s</th><th>±SE</th><th>PnL</th><th>Stale</th></tr></thead><tbody id="filtercmp"></tbody></table></div>
 <p class="s" id="filtercmp-note"></p>
@@ -78,17 +78,18 @@ function render(){
   ['Waktu jalan',up<3600?fmt(up/60,1)+' mnt':fmt(up/3600,2)+' jam','fetch gagal '+fmt(s.fetchErrors,0)+' · antrean dibuang '+fmt(s.droppedQueue,0)]
  ].map(x=>'<article class="card"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="s">'+x[2]+'</div></article>').join('');
  document.getElementById('tiers').innerHTML=s.tiers.map(t=>{
-  const a=t.paper.exit33s||{},b=t.paper.exit60s||{};
+  const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};
   const mt=t.cfg.minTrades??t.cfg.minTrades15,mn=t.cfg.minNetBuySol??t.cfg.minNetBuySol15,mb=t.cfg.minBuyShare??t.cfg.minBuyShare15,win=t.cfg.windowSec||15;
   const cont=t.filterStats?.rejectedNoContinuation?'<div class="s">tertolak tanpa aktivitas berlanjut '+fmt(t.filterStats.rejectedNoContinuation,0)+'</div>':''; const filt=t.cfg.minObservedAgeSec?'<div class="s">umur teramati ≥'+t.cfg.minObservedAgeSec+' dtk · MC '+t.cfg.minMcSol+'–'+t.cfg.maxMcSol+' SOL · kandidat '+fmt(t.filterStats?.candidates,0)+' · tertolak umur '+fmt(t.filterStats?.rejectedAge,0)+' / MC '+fmt((t.filterStats?.rejectedMcLow||0)+(t.filterStats?.rejectedMcHigh||0),0)+'</div>':'';
   return '<article class="card tier"><h3>'+t.name+(t.shadow?' <span class="pill">shadow</span>':'')+'</h3><div class="s">≥'+mt+' trade · net buy ≥'+mn+' SOL · buy share ≥'+mb+' / '+win+' dtk</div>'+filt
   +'<div class="v">'+fmt(t.signals,0)+' <span class="s">sinyal</span></div><div class="s">'+fmt(t.uniqueMints,0)+' mint unik · '+fmt(t.open,0)+' terbuka · '+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+' sinyal/hari*</div>'
   +curve(t.curve33)
+  +'<div class="s">Exit 20s (shadow): n='+fmt(c.n,0)+' · WR '+pct(c.wr)+' · exp <span class="'+cls(c.expectancyNetPct)+'">'+signed(c.expectancyNetPct)+'</span> · stale '+fmt(c.stale,0)+'</div>'
   +'<div class="s">Exit 33s: n='+fmt(a.n,0)+' · WR '+pct(a.wr)+' · exp <span class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</span></div>'
   +'<div class="s">Exit 60s: n='+fmt(b.n,0)+' · WR '+pct(b.wr)+' · exp <span class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</span></div></article>';
  }).join('');
- document.getElementById('rows').innerHTML=s.tiers.map(t=>{const a=t.paper.exit33s||{},b=t.paper.exit60s||{};
-  return '<tr><td>'+t.name+'</td><td>'+fmt(t.signals,0)+'</td><td>'+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+'</td><td>'+pct(a.wr)+'</td><td class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</td><td class="'+cls(a.totalPnlSol)+'">'+signed(a.totalPnlSol,' SOL')+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td></tr>'}).join('');
+ document.getElementById('rows').innerHTML=s.tiers.map(t=>{const a=t.paper.exit33s||{},b=t.paper.exit60s||{},c=t.paper.exit20s||{};
+  return '<tr><td>'+t.name+'</td><td>'+fmt(t.signals,0)+'</td><td>'+(t.signalsPerDay==null?'—':fmt(t.signalsPerDay,0))+'</td><td>'+pct(c.wr)+'</td><td class="'+cls(c.expectancyNetPct)+'">'+signed(c.expectancyNetPct)+'</td><td class="'+cls(c.totalPnlSol)+'">'+signed(c.totalPnlSol,' SOL')+'</td><td>'+pct(a.wr)+'</td><td class="'+cls(a.expectancyNetPct)+'">'+signed(a.expectancyNetPct)+'</td><td class="'+cls(a.totalPnlSol)+'">'+signed(a.totalPnlSol,' SOL')+'</td><td>'+pct(b.wr)+'</td><td class="'+cls(b.expectancyNetPct)+'">'+signed(b.expectancyNetPct)+'</td><td class="'+cls(b.totalPnlSol)+'">'+signed(b.totalPnlSol,' SOL')+'</td></tr>'}).join('');
  const L=s.live||{},R=L.readiness||{},RK=L.risk||{},ST=L.stats||{};
  document.getElementById('live').innerHTML=[
   ['Mode',R.live?'LIVE':'PAPER','DRY_RUN '+(R.dryRun?'aktif':'mati')+' · route '+(R.route||'—')],
