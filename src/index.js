@@ -58,6 +58,9 @@ const append = (file, obj) => {
       } catch { /* file belum ada */ }
     }
     appendState.set(file, st);
+    // Folder data bisa belum ada (clone baru / terhapus): buat
+    // otomatis, jangan gagal ENOENT diam-diam.
+    fs.mkdirSync(dataDir, { recursive: true });
     fs.appendFileSync(full, JSON.stringify(obj) + '\n');
   } catch (e) {
     if (Date.now() - lastAppendErrorAt > 60000) {
@@ -289,11 +292,14 @@ function stateJson() {
       curve60: curve(t.book, 60),
     })),
     live: {
-      mode: lv.mode, readiness: { ...lv.readiness, walletPublicKey: trunc(lv.readiness?.walletPublicKey) },
+      mode: lv.mode, tier: lv.tier, sizeSol: lv.sizeSol, exitSec: lv.exitSec,
+      readiness: { ...lv.readiness, walletPublicKey: trunc(lv.readiness?.walletPublicKey) },
       balance: { ...lv.balance, walletPublicKey: trunc(lv.balance?.walletPublicKey) },
+      paperBalance: lv.paperBalance, filterCompare: lv.filterCompare,
       stats: lv.stats, realizedPnlSol: lv.realizedPnlSol,
       risk: lv.risk ? { tradesToday: lv.risk.tradesToday, dailyPnlSol: lv.risk.dailyPnlSol,
-        open: lv.risk.open, killSwitch: lv.risk.killSwitch, day: lv.risk.day } : null,
+        open: lv.risk.open, openPositions: lv.risk.openPositions ?? lv.risk.open,
+        killSwitch: lv.risk.killSwitch, day: lv.risk.day } : null,
       openPositions: lv.openPositions, closedTrades: lv.closedTrades,
     },
     previousSession: previousSession ? { ...previousSession, recentSignals: undefined } : null,
@@ -433,8 +439,14 @@ setInterval(() => { try { report(false); } catch (e) { console.log(`[nixon-burst
 if (!DEMO && !SMOKE) {
   const lockFile = path.join(ROOT, 'data', 'nixon.lock');
   try {
+    // Folder data dibuat otomatis (clone baru belum punya data/).
     fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-    const oldPid = Number(fs.readFileSync(lockFile, 'utf8'));
+    // Lock belum ada = normal di run pertama, BUKAN error: dulu
+    // readFileSync ENOENT tertangkap catch luar sehingga lock tidak
+    // pernah tertulis dan log "lockfile gagal: ENOENT ..." muncul.
+    let oldPid = 0;
+    try { oldPid = Number(fs.readFileSync(lockFile, 'utf8')); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
     let alive = false;
     if (oldPid && oldPid !== process.pid) {
       try { process.kill(oldPid, 0); alive = true; } catch {}
@@ -442,6 +454,13 @@ if (!DEMO && !SMOKE) {
     if (alive) { console.error(`[nixon-burst] proses lain jalan (pid ${oldPid}), keluar`); process.exit(1); }
     fs.writeFileSync(lockFile, String(process.pid));
   } catch (e) { console.log(`[nixon-burst] lockfile gagal: ${e.message}`); }
+}
+// Mini App WAJIB dinyalakan di run normal: versi choomr mengimpor
+// startMiniAppServer/renderMiniApp tapi tidak pernah memanggilnya,
+// jadi port 8788 tidak listen dan dashboard tidak bisa dilihat
+// (2026-12-13). Demo/smoke tidak menyalakan server.
+if (!DEMO && !SMOKE) {
+  startMiniAppServer({ port: cfg.miniapp_port ?? 8788, stateJson, render: renderMiniApp });
 }
 for (const sigName of ['SIGTERM', 'SIGINT']) {
   process.on(sigName, () => {

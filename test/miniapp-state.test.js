@@ -62,5 +62,19 @@ const hdr = await fetch(`http://127.0.0.1:${port}/api/state`);
 assert.equal(hdr.headers.get('x-content-type-options'), 'nosniff');
 assert.match(hdr.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
 await new Promise(r => server.close(r));
+
+// Folder data belum ada (clone baru): saveSnapshot membuat folder
+// otomatis, tidak ENOENT.
+const nested = path.join(dir, 'data', 'miniapp-state.json');
+saveSnapshot(nested, prev);
+assert.equal(loadSnapshot(nested).tiers[0].signals, 42);
+
+// Regresi 2026-12-13: index.js mengimpor startMiniAppServer tapi
+// tidak memanggilnya (Mini App tidak bisa dilihat) dan lockfile
+// ENOENT di run pertama. Keduanya wajib ada di jalur startup.
+const indexSrc = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+assert.match(indexSrc, /startMiniAppServer\(\{ port: cfg\.miniapp_port/);
+assert.match(indexSrc, /e\.code !== 'ENOENT'/);
+assert.match(indexSrc, /mkdirSync\(path\.dirname\(lockFile\), \{ recursive: true \}\)/);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('miniapp-state PASS');

@@ -6,10 +6,13 @@
 // proses bila port 8788 masih dipegang proses lama saat pm2 restart.
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 
 // Snapshot ditulis atomik (tmp + rename) supaya restart di tengah
 // tulis tidak meninggalkan JSON korup.
 export function saveSnapshot(file, state) {
+  // Folder data dibuat otomatis bila belum ada (clone baru).
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ ...state, savedAt: Date.now() }));
   fs.renameSync(tmp, file);

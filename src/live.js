@@ -6,6 +6,7 @@
 // ketiga, DITANDATANGANI LOKAL di sini, dikirim RPC sendiri.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { base58 } from './burst-event.js';
 import { dryRunPreview } from './pumpswap.js';
 import { rpcUrlsFromEnv, redactRpcUrl } from './rpc-endpoints.js';
@@ -959,6 +960,8 @@ export class LiveEngine {
         realizedPnlSol: this.realizedPnlSol, closedTrades: this.closedTrades,
         stats: this.stats,
       };
+      // Folder data dibuat otomatis bila belum ada (clone baru).
+      fs.mkdirSync(path.dirname(this.cfg.stateFile), { recursive: true });
       const tmp = `${this.cfg.stateFile}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(data));
       const fd = fs.openSync(tmp, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
