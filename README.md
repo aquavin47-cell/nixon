@@ -14,9 +14,18 @@ menghapus file. Yang tersisa hanya versi tes ini.
   sebelumnya exit 20 detik dari data sesi eliminasi: +1,04% vs
   33s +0,56%, 60s −0,15%). Exit **30/60** hanya pembanding paper.
   Tabel trigger/bundle/filter dinilai pada exit utama 18 detik dan
-  mengikuti filter terbaru (unverified diterima paper & live sama).
-- **Bundle block-0 tidak ditolak**, hanya label pembanding
-  (data terbalik: >10% supply +1,21% n=413 vs ≤10% −2,56% n=112).
+  mengikuti filter terbaru (unverified ditolak paper & live sama).
+- **Bundle block-0 >10% syarat utama** (keputusan user
+  2026-12-13): sinyal hanya diterbitkan bila bundle detik pertama
+  terukur >10% supply; ≤10% dan tidak terukur (create tidak
+  teramati) ditolak sebelum paper book/order, terhitung di kartu
+  tier Mini App (`bundleGate`) + log `signal_rejected_bundle`.
+  Dasar: sesi 6,51 jam exit 18 n=1.244 expectancy −0,25%, bundle
+  >10% +0,42% n=715 vs ≤10% −2,34% n=139, tidak terukur −0,73%
+  n=390; arah sama sesi eliminasi (>10% +1,21% vs ≤10% −2,56%).
+  Populasi sinyal berubah — sesi sesudah gate tidak sebanding
+  langsung, dan frekuensi sinyal/order akan turun tajam (token
+  lama yang create-nya sebelum sesi tidak pernah lolos).
 - **Filter RugCheck pra-hitung/cache, tidak memblokir entry**:
   mint dekat sinyal (umur teramati ≥30 dtk + aktivitas burst, band
   MC 30–300 SOL; pending konfirmasi prioritas tertinggi) di-prefetch
@@ -24,18 +33,19 @@ menghapus file. Yang tersisa hanya versi tes ini.
   (latensi RugCheck terukur 0,9–1,6 dtk), TTL cache lengkap 60 dtk
   + refresh-ahead 40 dtk, belum terindeks 8 dtk, gagal 5 dtk,
   jeda 15 dtk bila 429. Keputusan entry sinkron dari cache pada
-  harga sinyal. Cache miss: unverified jalan berlabel di paper
-  DAN live sama persis — koreksi user 2026-12-13: live ikut dry
-  run, bukan dry run ikut live; penolakan
-  `unverified_live_fail_closed` dihapus. Yang tetap menolak di
-  kedua mode hanya hard-reject filter (rugged/dev/top10/largest/
-  insider/authority aktif/score/top3/fee) dan risk/kill/balance
-  gate. Alasan awal non-blocking: gap harga sinyal → keputusan
-  filter −2,68pp membuat jalur order negatif. Risiko jujur:
-  unverified berarti data RugCheck belum ada (mint/freeze/rugged
-  belum diketahui), jadi live bisa membeli token yang paper pun
-  beli tanpa data itu — label `unverified` tercatat di log
-  `order_open`, posisi, dan statistik (`unverifiedOrders`).
+  harga sinyal. **Unverified ditolak** (keputusan user
+  2026-12-13: "tolak unverified, saring semua sampah dan
+  buang", membalik koreksi sebelumnya yang menerima unverified):
+  cache miss / RugCheck belum terindeks / field hilang = tidak
+  order di paper DAN live sama persis, sama seperti hard-reject
+  filter (rugged/dev/top10/largest/insider/authority aktif/
+  score/top3/fee) dan risk/kill/balance gate. `pass` filter
+  hanya bila data lengkap bersih. Kandidat tertolak tetap dinilai
+  shadow filterCompare (bucket `ditolak_unverified`) supaya
+  biaya saringan terukur. Konsekuensi jujur: frekuensi order
+  turun mengikuti cakupan cache bersih prefetch; token fresh
+  yang belum terindeks RugCheck tidak akan dibeli walau sinyal
+  burst-nya lolos.
 - Paper size 0,1 SOL, biaya model 3% pulang-pergi, maks 3 posisi,
   maks 50 trade/hari, batas rugi harian 0,2 SOL, target profit
   harian +1 SOL, cooldown sesudah 5 rugi beruntun, kill switch.
@@ -71,8 +81,8 @@ Paper adalah default mutlak. Live hanya bila user sendiri mengeset
 di .env VPS: `DRY_RUN=false` DAN `LIVE_CONFIRM=SAYA_PAHAM_RISIKO_LIVE`
 DAN `SOLANA_PRIVATE_KEY=...` (jangan pernah lewat chat), lalu
 restart. Eksekusi PumpPortal trade-local/Jupiter ditandatangani
-lokal. Cache filter miss di live = unverified diterima sama
-seperti paper (berlabel), bukan ditolak.
+lokal. Cache filter miss di live = unverified ditolak sama
+seperti paper, tidak ada buy terkirim.
 Exit live: sell wajib terkirim — retry backoff
 (`sellRetryAttempts`/`sellRetryDelayMs`), dan catatan posisi tidak
 ditutup sebelum ada signature sell. Semua retry gagal = posisi tetap
@@ -143,9 +153,9 @@ Perbaikan operasional, konsep/parameter strategi tidak berubah:
 - Buy gagal on-chain tetap terhitung trade harian (fee terbakar)
   dan masuk PnL harian + daftar close; buy expired PnL persis 0.
 - RugCheck: data insider/authority yang hilang = unverified
-  berlabel (diterima paper & live sama sejak koreksi user
-  2026-12-13), bukan lolos diam-diam; authority aktif tetap
-  hard-reject; top holder diurutkan.
+  dan ditolak paper & live sama (keputusan user 2026-12-13),
+  bukan lolos diam-diam; authority aktif tetap hard-reject;
+  top holder diurutkan.
 - Mini App: state publik di-allowlist (tanpa record order mentah,
   risk.cfg, URL RPC, potongan error key), routing 404/405,
   rate-limit + cache state 1 dtk, header CSP/nosniff, escaping

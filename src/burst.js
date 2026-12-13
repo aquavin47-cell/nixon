@@ -268,12 +268,13 @@ export class PaperBook {
       // Pembanding trigger awal5: momentum <=15% kini syarat utama
       // detector; buyer unik tetap shadow. Dinilai exit utama 18dtk.
       triggerShadow: { maxMomentumPct: 15, minUniqueBuyers: 3, exitSec: 18 },
-      // Shadow bundle block-0 ala trench.bot: persen supply dibeli
-      // detik pertama sesudah create. Ambang <=10% pilihan asisten
-      // (sampel live 2026-12-12, 28 create: median 0,65%, p90
-      // ~10,25%, >20% hanya 2) — bukan ambang resmi trench.bot.
-      // Hanya label pembanding; order utama tidak berubah.
-      bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 18 },
+      // Bundle block-0 syarat utama (2026-12-13): sinyal hanya
+      // diterbitkan bila bundle terukur >10% (gate di index.js);
+      // kelompok di sini untuk laporan — sinyal yang masuk book
+      // normalnya hanya kelompok >10%/ekstrem, kelompok <=10% dan
+      // tidak terukur terhitung sebagai kandidat tertolak gate di
+      // tier.bundleGate, bukan di book ini.
+      bundleGate: { minBundlePct: 10, windowSec: 1, exitSec: 18 },
       ...cfg,
     };
     this.open = [];
@@ -287,7 +288,7 @@ export class PaperBook {
       this.triggerCompare[key] = { signals: 0, n: 0, wins: 0, sumNet: 0, sumSq: 0, sumPnl: 0, stale: 0 };
     // Agregat shadow bundle block-0, pola sama (angka saja).
     this.bundleCompare = {};
-    for (const key of ['lolos_bundle','ditolak_bundle','bundle_ekstrem','bundle_tidak_terukur'])
+    for (const key of ['bundle_le10','bundle_gt10','bundle_ekstrem','bundle_tidak_terukur'])
       this.bundleCompare[key] = { signals: 0, n: 0, wins: 0, sumNet: 0, sumSq: 0, sumPnl: 0, stale: 0, sumBundlePct: 0 };
   }
   _aggNew() { return { n: 0, wins: 0, sumNet: 0, sumPnl: 0, stale: 0, nets: [],
@@ -353,10 +354,11 @@ export class PaperBook {
     return groups;
   }
   _bundleGroups(signal) {
-    const cfg = this.cfg.bundleShadow || {};
+    const cfg = this.cfg.bundleGate || this.cfg.bundleShadow || {};
+    const minPct = cfg.minBundlePct ?? cfg.maxBundlePct ?? 10;
     const b = signal.bundle;
     if (!b?.measured || b.bundlePct == null) return ['bundle_tidak_terukur'];
-    const groups = [b.bundlePct <= (cfg.maxBundlePct ?? 10) ? 'lolos_bundle' : 'ditolak_bundle'];
+    const groups = [b.bundlePct <= minPct ? 'bundle_le10' : 'bundle_gt10'];
     if (b.bundlePct > 20) groups.push('bundle_ekstrem');
     return groups;
   }
@@ -383,8 +385,8 @@ export class PaperBook {
       if (e.netPct > 0) a.wins++;
       if (e.stale) a.stale++;
     }
-    // Shadow bundle dinilai pada exit utama yang sama (18dtk).
-    if (e.sec !== (this.cfg.bundleShadow?.exitSec ?? 18)) return;
+    // Kelompok bundle dinilai pada exit utama yang sama (18dtk).
+    if (e.sec !== ((this.cfg.bundleGate || this.cfg.bundleShadow)?.exitSec ?? 18)) return;
     for (const g of pos.bundleGroups || ['bundle_tidak_terukur']) {
       const a = this.bundleCompare[g]; if (!a) continue;
       a.n++; a.sumNet += e.netPct; a.sumSq += e.netPct * e.netPct; a.sumPnl += e.pnlSol;
@@ -418,19 +420,20 @@ export class PaperBook {
     };
   }
   bundleCompareStats() {
-    const cfg = this.cfg.bundleShadow || {};
-    const maxPct = cfg.maxBundlePct ?? 10;
+    const cfg = this.cfg.bundleGate || this.cfg.bundleShadow || {};
+    const minPct = cfg.minBundlePct ?? cfg.maxBundlePct ?? 10;
     const labels = {
-      lolos_bundle: `Bundle ≤${maxPct}% supply/1dtk (label, tidak ditolak)`,
-      ditolak_bundle: `Bundle >${maxPct}% supply/1dtk (label, tidak ditolak)`,
-      bundle_ekstrem: 'Bundle ekstrem >20% (subset, tidak ditolak)',
-      bundle_tidak_terukur: 'Bundle tidak terukur (create tak teramati)',
+      bundle_le10: `Bundle ≤${minPct}% supply/1dtk (ditolak syarat utama)`,
+      bundle_gt10: `Bundle >${minPct}% supply/1dtk (lolos syarat utama)`,
+      bundle_ekstrem: 'Bundle ekstrem >20% (subset lolos)',
+      bundle_tidak_terukur: 'Bundle tidak terukur (ditolak syarat utama)',
     };
-    const measuredSignals = this.bundleCompare.lolos_bundle.signals + this.bundleCompare.ditolak_bundle.signals;
+    const measuredSignals = this.bundleCompare.bundle_le10.signals + this.bundleCompare.bundle_gt10.signals;
     const totalSignals = measuredSignals + this.bundleCompare.bundle_tidak_terukur.signals;
     return {
       exitSec: cfg.exitSec ?? 18,
-      maxBundlePct: maxPct,
+      minBundlePct: minPct,
+      maxBundlePct: minPct, // alias lama untuk snapshot Mini App
       windowSec: cfg.windowSec ?? 1,
       measuredSignals, totalSignals,
       coverage: totalSignals ? +(measuredSignals / totalSignals).toFixed(3) : null,

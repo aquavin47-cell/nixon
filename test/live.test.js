@@ -54,17 +54,21 @@ const enrich = summarizeRugCheck(report);
 ok(enrich.top10Pct === 15, 'top10 di luar pool');
 ok(Math.abs(enrich.devPct - 0.5) < 1e-9, 'dev pct');
 const stream = { cumVolumeSol: 400, mcSol: 100, top3BuyerShare: 0.4 };
+// Cache RugCheck bersih untuk test order: unverified ditolak,
+// jadi order hanya dari kandidat terverifikasi bersih.
+const seedClean = (eng, mint) => eng.enrichCache.set(mint,
+  { at: Date.now(), ttlMs: 60000, value: enrich });
 ok(evaluateFilters(enrich, stream).pass, 'filter lolos');
 const lowH = evaluateFilters({ ...enrich, totalHolders: 20 }, stream);
-ok(lowH.pass && lowH.unverified.some(u => u.startsWith('holders_rendah')), 'holders fresh rendah = unverified, bukan hard-reject');
+ok(!lowH.pass && lowH.reasons.length === 0 && lowH.unverified.some(u => u.startsWith('holders_rendah')), 'holders fresh rendah = unverified ditolak');
 const zeroH = evaluateFilters({ ...enrich, totalHolders: 0, top10Pct: 99, largestPct: 99 }, stream);
-ok(zeroH.pass && zeroH.unverified.includes('holders_belum_terindeks') && zeroH.unverified.includes('top10_belum_terindeks'), 'holders 0: top10 belum terindeks tidak hard-reject');
+ok(!zeroH.pass && zeroH.unverified.includes('holders_belum_terindeks') && zeroH.unverified.includes('top10_belum_terindeks'), 'holders 0: unverified ditolak');
 ok(!evaluateFilters({ ...enrich, totalHolders: 250, top10Pct: 99 }, stream).pass, 'top10 besar saat terindeks tetap ditolak');
 ok(!evaluateFilters({ ...enrich, devPct: 5 }, stream).pass, 'dev besar ditolak');
 ok(!evaluateFilters(enrich, { ...stream, top3BuyerShare: 0.9 }).pass, 'bundler proxy ditolak');
 ok(!evaluateFilters(enrich, { ...stream, cumVolumeSol: 1 }).pass, 'fee proxy ditolak');
 const unv = evaluateFilters(null, stream);
-ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
+ok(!unv.pass && unv.unverified.length > 0, 'unverified tercatat dan ditolak');
 
 // Risk guard + kill switch
 {
@@ -111,6 +115,7 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
     eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
   await eng.onSignal('longgar', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(eng.stats.candidates === 0, 'tier lain diabaikan');
+  seedClean(eng, mint);
   await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(eng.stats.orders === 1 && eng.positions.size === 1, 'order paper terbuka');
   const openSt = eng.state();
@@ -172,11 +177,13 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   ok(closed.length === 2 && closed[0].decision === 'ditolak_filter' && closed[0].reasons.length === 2, 'detail tiap kandidat ke log');
   ok(fc.pending.size === 0 && st.closed === 2, 'pending bersih sesudah exit, tanpa riwayat di RAM');
   // Stale: tanpa trade sesudah entry, sweep memakai harga terakhir
-  fc.start({ mint: 'Sepi111', at: t0, entryPriceSol: 1e-7, pass: true, unverified: ['rugcheck_tidak_tersedia'] });
+  fc.start({ mint: 'Sepi111', at: t0, entryPriceSol: 1e-7, pass: false, unverified: ['rugcheck_tidak_tersedia'] });
   fc.sweep(t0 + 44000);
   const st2 = fc.state();
-  ok(st2.buckets.find(b => b.key === 'lolos_unverified').stale === 1, 'shadow stale dilabeli');
-  ok(Math.abs(st2.buckets.find(b => b.key === 'lolos_unverified').expectancyNetPct + 3) < 0.01, 'stale harga entry = net -biaya');
+  ok(st2.buckets.find(b => b.key === 'ditolak_unverified').stale === 1, 'shadow stale dilabeli');
+  // Bucket ditolak_unverified = Tolak111 (+17, holders unverified)
+  // + Sepi111 stale (-3): expectancy rata-rata +7.
+  ok(Math.abs(st2.buckets.find(b => b.key === 'ditolak_unverified').expectancyNetPct - 7) < 0.01, 'expectancy ditolak unverified teragregat');
 }
 
 // LiveEngine: kandidat ditolak filter tetap dinilai shadow, tanpa order
@@ -204,12 +211,14 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   const st = eng.state().filterCompare;
   ok(st.buckets.find(b => b.key === 'alasan:dev').expectancyNetPct === 17, 'Mini App state: expectancy alasan dev');
 }
-// Filter non-blocking: RugCheck menggantung tidak menahan entry paper,
-// entry pada harga sinyal, exit 18; bundle besar tidak ditolak.
+// Filter non-blocking + saring sampah: cache miss = unverified
+// DITOLAK seketika (tidak menunggu RugCheck menggantung, tidak
+// order); cache bersih + bundle >10% = order pada harga sinyal;
+// bundle <=10%/tidak terukur ditolak gate walau filter bersih.
 {
   const logs = [];
   const eng = new LiveEngine({
-    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18 }, env: {},
+    cfg: { tier: 'awal5', sizeSol: 0.1, exitSec: 18, minBundlePct: 10 }, env: {},
     log: r => logs.push(r),
     fetchFn: () => new Promise(() => {}), // tidak pernah selesai
   });
@@ -219,11 +228,32 @@ ok(unv.pass && unv.unverified.length > 0, 'unverified tercatat');
   const t0 = Date.now();
   await eng.onSignal('awal5', { mint, at: t0, entryPriceSol: 1e-7, mcSol: 100,
     bundle: { measured: true, bundlePct: 35 } });
-  ok(eng.stats.orders === 1 && eng.stats.filterCacheMiss === 1, 'cache miss paper tetap order, tidak menunggu RugCheck');
+  ok(eng.stats.orders === 0 && eng.stats.filterReject === 1 && eng.stats.unverified === 1
+    && eng.stats.filterCacheMiss === 1
+    && logs.find(l => l.event === 'filter_reject').reasons
+      .includes('unverified_rugcheck_tidak_tersedia'),
+    'cache miss unverified ditolak paper, tidak menunggu RugCheck, tidak order');
+  seedClean(eng, mint);
+  await eng.onSignal('awal5', { mint, at: t0, entryPriceSol: 1e-7, mcSol: 100,
+    bundle: { measured: true, bundlePct: 35 } });
+  ok(eng.stats.orders === 1, 'cache bersih + bundle 35% order');
   const open = logs.find(l => l.event === 'order_open');
   ok(open.entryPriceSol === 1e-7 && open.decisionDelayMs < 1000 && open.filterNonBlocking === true,
-    'entry harga sinyal, delay keputusan ~0, bundle 35% tidak ditolak');
+    'entry harga sinyal, delay keputusan ~0');
   ok(eng.positions.get(mint).openedAt === t0, 'exit dihitung dari waktu sinyal');
+  // Gate bundle pertahanan kedua: bersih tapi bundle kecil/tak terukur
+  for (const [m2, bundle] of [
+    ['MintBundleKecil11111111111111111111111', { measured: true, bundlePct: 10 }],
+    ['MintBundleButa111111111111111111111111', { measured: false, reason: 'create_tidak_teramati' }],
+  ]) {
+    for (let i = 0; i < 10; i++)
+      eng.onTrade({ mint: m2, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1.2e-7 });
+    seedClean(eng, m2);
+    await eng.onSignal('awal5', { mint: m2, entryPriceSol: 1e-7, mcSol: 100, bundle });
+  }
+  ok(eng.stats.orders === 1 && eng.stats.bundleReject === 2
+    && logs.filter(l => l.event === 'bundle_reject').length === 2,
+    'bundle <=10% dan tidak terukur ditolak gate walau filter bersih');
 }
 console.log(`live.test PASS ${n} check`);
 
@@ -256,7 +286,7 @@ console.log(`live.test PASS ${n} check`);
 console.log(`live.test balance PASS ${n} check`);
 
 // Prefetch/cache RugCheck 2026-12-13: prioritas, TTL gagal pendek,
-// refresh-ahead, jeda 429, live terima unverified seperti paper.
+// refresh-ahead, jeda 429, unverified ditolak live & paper sama.
 {
   // Antrean prioritas: penuh -> prioritas rendah digusur yang tinggi
   const eng = new LiveEngine({ cfg: { tier: 'awal5', prefetchMaxInFlight: 1, prefetchMaxQueue: 2 },
@@ -322,9 +352,8 @@ console.log(`live.test balance PASS ${n} check`);
     'antrean jalan lagi sesudah jeda 429');
 }
 {
-  // Koreksi user 2026-12-13: live ikut dry run — cache miss
-  // unverified DITERIMA live sama seperti paper (berlabel),
-  // bukan ditolak unverified_live_fail_closed.
+  // Keputusan user 2026-12-13: tolak unverified — cache miss
+  // live DITOLAK sama seperti paper, tidak ada buy terkirim.
   const logs = [];
   const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
     SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
@@ -344,24 +373,16 @@ console.log(`live.test balance PASS ${n} check`);
   for (let i = 0; i < 10; i++)
     eng.onTrade({ mint, owner: `b${i}`, side: 'buy', sol: 2, priceSol: 1e-7 });
   await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
-  const open = logs.find(l => l.event === 'order_open');
-  ok(buyCalls === 1 && eng.stats.orders === 1 && eng.positions.has(mint)
-    && eng.stats.filterReject === 0
-    && !logs.some(l => l.event === 'filter_reject'),
-    'live cache miss unverified diterima order seperti paper');
-  ok(open && open.unverified.includes('rugcheck_tidak_tersedia')
-    && open.filter.unverified.includes('rugcheck_tidak_tersedia')
-    && eng.stats.unverified === 1 && eng.stats.unverifiedOrders === 1
-    && eng.positions.get(mint).unverified.includes('rugcheck_tidak_tersedia'),
-    'unverified live berlabel di log/posisi/statistik, bukan diam-diam');
-  ok(eng.state().openPositions[0].unverified.includes('rugcheck_tidak_tersedia'),
-    'state posisi live menampilkan label unverified');
-  clearTimeout(eng.positions.get(mint).exitTimer);
+  ok(buyCalls === 0 && eng.stats.orders === 0 && !eng.positions.has(mint)
+    && eng.stats.filterReject === 1 && eng.stats.unverified === 1
+    && logs.find(l => l.event === 'filter_reject').reasons
+      .includes('unverified_rugcheck_tidak_tersedia'),
+    'live cache miss unverified ditolak seperti paper, buy tidak terkirim');
   clearInterval(eng._balanceTimer);
 }
 {
-  // Yang dilonggarkan HANYA unverified: hard-reject filter tetap
-  // menolak live (dev besar), sama seperti paper.
+  // Hard-reject filter tetap menolak live (dev besar), sama
+  // seperti paper dan sama seperti unverified.
   const logs = [];
   const liveEnv = { DRY_RUN: 'false', LIVE_CONFIRM: LIVE_CONFIRM_PHRASE,
     SOLANA_PRIVATE_KEY: JSON.stringify([...crypto.randomBytes(32)]), SOLANA_RPC_URL: 'https://rpc.example' };
@@ -379,7 +400,7 @@ console.log(`live.test balance PASS ${n} check`);
   await eng.onSignal('awal5', { mint, entryPriceSol: 1e-7, mcSol: 100 });
   ok(buyCalls === 0 && eng.stats.orders === 0 && eng.stats.filterReject === 1
     && logs.find(l => l.event === 'filter_reject').filter.reasons.some(r => r.startsWith('dev_')),
-    'hard-reject dev tetap menolak live, hanya unverified yang diterima');
+    'hard-reject dev tetap menolak live');
   clearInterval(eng._balanceTimer);
 }
 console.log(`live.test prefetch PASS ${n} check`);

@@ -13,7 +13,8 @@ const state = {
       exit60s: { n: 2, wr: 0.5, expectancyNetPct: -0.5, totalPnlSol: -0.01 },
     },
     triggerCompare: { exitSec: 18, maxMomentumPct: 15, minUniqueBuyers: 3, buckets: [{ key:'utama', label:'Utama awal5 (momentum ≤15%)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0 }, { key:'keduanya', label:'Utama + shadow buyer unik', signals:1, n:1, wr:1, expectancyNetPct:7, seNetPct:null, totalPnlSol:0.007, stale:0 }] },
-    bundleCompare: { exitSec: 18, maxBundlePct: 10, windowSec: 1, measuredSignals: 2, totalSignals: 3, coverage: 0.667, buckets: [{ key:'lolos_bundle', label:'Shadow lolos bundle ≤10% supply/1dtk', signals:2, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0, avgBundlePct:2.5 }, { key:'bundle_tidak_terukur', label:'Bundle tidak terukur (create tak teramati)', signals:1, n:0, wr:null, expectancyNetPct:null, seNetPct:null, totalPnlSol:0, stale:0, avgBundlePct:null }] },
+    bundleGate: { candidates: 10, accepted: 3, rejectedLe10: 2, rejectedUnmeasured: 5, minBundlePct: 10 },
+    bundleCompare: { exitSec: 18, minBundlePct: 10, maxBundlePct: 10, windowSec: 1, measuredSignals: 3, totalSignals: 3, coverage: 1, buckets: [{ key:'bundle_gt10', label:'Bundle >10% supply/1dtk (lolos syarat utama)', signals:3, n:2, wr:0.5, expectancyNetPct:1.2, seNetPct:2.1, totalPnlSol:0.024, stale:0, avgBundlePct:25 }] },
     curve18: [{ at: 1, pnl: 0.05 }, { at: 2, pnl: 0.024 }],
     curve60: [{ at: 1, pnl: 0.01 }, { at: 2, pnl: -0.01 }],
   })),
@@ -57,9 +58,12 @@ assert.match(html, /Perbandingan trigger/);
 assert.match(html, /syarat trigger utama/);
 assert.match(html, /tertolak spike momentum/);
 assert.match(html, /triggercmp/);
-assert.match(html, /Perbandingan bundle block-0 \(shadow\)/);
+assert.match(html, /Bundle block-0 \(syarat utama &gt;10%\)/);
 assert.match(html, /bundlecmp/);
-assert.match(html, /bundle TIDAK ditolak/);
+assert.match(html, /Syarat utama sejak 2026-12-13/);
+assert.match(html, /tidak terukur \(create tidak teramati\) ditolak/);
+assert.match(html, /tertolak ≤/);
+assert.match(html, /unverified ditolak paper & live sama/);
 assert.match(html, /min-width:1024px/);
 assert.match(html, /max-width:1440px/);
 assert.match(html, /<details>/);

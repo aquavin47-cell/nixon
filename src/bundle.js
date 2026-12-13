@@ -1,19 +1,37 @@
-// Cek bundle block-0 ala trench.bot sebagai SHADOW filter saja:
-// persen supply yang dibeli dalam jendela detik pertama sesudah
-// CreateEvent pump.fun teramati di stream. Hasilnya hanya dilabeli
-// ke sinyal awal5 dan dibandingkan expectancy-nya (lolos vs ditolak
-// shadow) di PaperBook — order utama/filter/risk TIDAK berubah.
+// Cek bundle block-0 ala trench.bot sebagai SYARAT UTAMA sinyal
+// awal5 (keputusan user 2026-12-13): persen supply yang dibeli
+// dalam jendela detik pertama sesudah CreateEvent pump.fun
+// teramati di stream harus >10%; bundle <=10% DAN tidak terukur
+// ditolak sebelum sinyal diterbitkan (paper & live sama).
+// Dasar data: sesi 6,51 jam exit 18 n=1.244 expectancy -0,25%,
+// kelompok bundle >10% +0,42% n=715 vs <=10% -2,34% n=139 dan
+// tidak terukur -0,73% n=390; arah sama dengan sesi eliminasi
+// 2026-12-12 (>10% +1,21% vs <=10% -2,56%). Belum bukti edge:
+// populasi sinyal berubah, sesi sesudah gate tidak sebanding
+// langsung dengan sesi sebelumnya.
 //
 // Kejujuran pengukuran:
 // - Jendela dihitung dari waktu notifikasi CreateEvent diterima,
 //   bukan slot on-chain persis; buy yang tiba sebelum notifikasi
 //   create tidak terhitung (angka = batas bawah).
 // - Token yang create-nya tidak teramati (dibuat sebelum sesi,
-//   stream putus, PumpSwap token lama) = tidak terukur, masuk
-//   kelompok sendiri, tidak dianggap lolos maupun ditolak.
+//   stream putus, PumpSwap token lama) = tidak terukur dan
+//   DITOLAK gate (bukan dianggap lolos). Konsekuensi: token lama
+//   yang create-nya sebelum sesi tidak akan pernah jadi sinyal.
 // - Notifikasi logsSubscribe commitment processed terbukti bisa
 //   duplikat (sampel live 2026-12-12: ~2x), jadi trade di jendela
 //   bundle didedupe per signature supaya persen tidak dobel.
+// Gate bundle syarat utama: hanya terukur DAN > minBundlePct
+// yang lolos. Tepat = ambang (10,000%) ditolak; tidak terukur
+// (create tak teramati / tiba sesudah trade / jendela belum
+// selesai) ditolak dengan alasannya sendiri.
+export function evaluateBundleGate(bundle, minBundlePct = 10) {
+  if (!bundle?.measured || bundle.bundlePct == null || !Number.isFinite(bundle.bundlePct))
+    return { pass: false, reason: `bundle_tidak_terukur_${bundle?.reason || 'tanpa_data'}` };
+  if (!(bundle.bundlePct > minBundlePct))
+    return { pass: false, reason: `bundle_${bundle.bundlePct}%<=${minBundlePct}%` };
+  return { pass: true, reason: null };
+}
 export class BundleTracker {
   constructor(cfg = {}) {
     this.cfg = {

@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PUMP_FUN, PUMP_SWAP, classifyLogs, parseTrade, pumpswapFetchEnabled, queueLimits } from './burst-parse.js';
 import { BurstDetector, PaperBook } from './burst.js';
 import { parsePumpEvents, parseCreateEvent } from './burst-event.js';
-import { BundleTracker } from './bundle.js';
+import { BundleTracker, evaluateBundleGate } from './bundle.js';
 import { parsePumpSwapEvents, parseCreatePoolEvent, parsePoolAccount, PoolMintCache, WSOL_MINT } from './pumpswap.js';
 import { renderMiniApp } from './miniapp.js';
 import { loadSnapshot, saveSnapshot, summarizePrevious, startMiniAppServer } from './miniapp-state.js';
@@ -70,11 +70,21 @@ const TIERS = [
   { name: 'awal5', cfg: cfg.burst_early_tier || { windowSec: 5, minTrades: 3, minNetBuySol: 1.5, minBuyShare: 0.8, maxMomentumPct: 15, minUniqueBuyers: 3, minObservedAgeSec: 60, minMcSol: 30, maxMcSol: 300 } },
 ];
 const costPct = cfg.burst_round_trip_cost_pct ?? 3;
+// Bundle block-0 syarat utama (keputusan user 2026-12-13):
+// sinyal awal5 hanya diterbitkan bila bundle detik pertama
+// terukur >10% supply; <=10% dan tidak terukur ditolak sebelum
+// paper book / order. Config lama burst_bundle_shadow.maxBundlePct
+// tetap dibaca sebagai ambang yang sama.
+const bundleGateCfg = cfg.burst_bundle_gate || cfg.burst_bundle_shadow || {};
+const BUNDLE_MIN_PCT = bundleGateCfg.minBundlePct ?? bundleGateCfg.maxBundlePct ?? 10;
 const tiers = TIERS.map(t => ({
   ...t,
   det: new BurstDetector({ ...(cfg.burst_continuation || {}), ...(cfg.burst_memory || {}), ...t.cfg, cooldownSec: cfg.burst_signal_cooldown_sec ?? 120 }),
-  book: new PaperBook({ ...(cfg.burst_memory || {}), ...(cfg.burst_trigger_shadow ? { triggerShadow: cfg.burst_trigger_shadow } : {}), ...(cfg.burst_bundle_shadow ? { bundleShadow: cfg.burst_bundle_shadow } : {}), sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [18, 30, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
+  book: new PaperBook({ ...(cfg.burst_memory || {}), ...(cfg.burst_trigger_shadow ? { triggerShadow: cfg.burst_trigger_shadow } : {}), bundleGate: { ...bundleGateCfg, minBundlePct: BUNDLE_MIN_PCT }, sizeSol: cfg.burst_size_sol ?? 0.1, exitsSec: cfg.burst_exits_sec ?? [18, 30, 60], roundTripCostPct: costPct, ...(cfg.burst_tpsl_variants ? { tpslVariants: cfg.burst_tpsl_variants } : {}) }),
   signals: 0, mints: new Set(), uniqueBase: 0, lastSignalAt: null,
+  // Kandidat trigger lolos yang dinilai gate bundle: sinyal yang
+  // diterbitkan = accepted; tertolak tidak masuk paper/order.
+  bundleGate: { candidates: 0, accepted: 0, rejectedLe10: 0, rejectedUnmeasured: 0 },
 }));
 const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
 // Decode log PumpSwap (adaptasi pump-swap-sdk/IDL, 2026-12-12): event
@@ -86,10 +96,10 @@ const PUMPSWAP_FETCH = pumpswapFetchEnabled(process.env, cfg);
 const PUMPSWAP_LOG = /^(1|true|yes|on)$/i.test(String(process.env.BURST_PUMPSWAP_LOG ?? '').trim())
   || cfg.burst_pumpswap_log_decode === true;
 const poolCache = new PoolMintCache(cfg.burst_memory?.maxTrackedMints ?? 4000);
-// Shadow bundle block-0 ala trench.bot: ukur % supply dibeli detik
-// pertama sesudah CreateEvent pump.fun, labeli sinyal awal5, bandingkan
-// expectancy lolos vs ditolak shadow. Order utama TIDAK berubah.
-const bundleTracker = new BundleTracker(cfg.burst_bundle_shadow || {});
+// Bundle block-0 ala trench.bot sebagai syarat utama: ukur %
+// supply dibeli detik pertama sesudah CreateEvent pump.fun;
+// hanya >10% terukur yang jadi sinyal awal5 (paper & live sama).
+const bundleTracker = new BundleTracker(bundleGateCfg);
 const stats = { pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: 0, pumpswapUnknownPool: 0, pumpswapNonSolQuote: 0, poolCacheSize: 0, notifications: 0, classified: 0, fetched: 0, fetchErrors: 0, droppedQueue: 0, trades: 0, startedAt: Date.now(), endpoint: null, lastTradeAt: null };
 const recentSignals = [];
 // Snapshot Mini App sesi sebelumnya (ditulis berkala, dibaca saat
@@ -104,7 +114,7 @@ const previousSession = summarizePrevious(loadSnapshot(snapshotFile), stats.star
 // perintah tes mengirim order sungguhan / memulihkan posisi live.
 const liveEnv = (DEMO || SMOKE) ? { ...process.env, DRY_RUN: 'true' } : process.env;
 const live = new LiveEngine({
-  cfg: { ...(cfg.burst_live || {}), stateFile: path.join(dataDir, 'live-state.json') },
+  cfg: { ...(cfg.burst_live || {}), minBundlePct: BUNDLE_MIN_PCT, stateFile: path.join(dataDir, 'live-state.json') },
   env: liveEnv,
   log: rec => append('burst-live.jsonl', rec),
   killFile: path.join(dataDir, 'KILL'),
@@ -115,8 +125,8 @@ const live = new LiveEngine({
 // Prioritas prefetch RugCheck: hanya mint band MC awal5 yang dekat
 // sinyal (umur teramati mendekati >=60dtk + aktivitas burst), bukan
 // semua buy — antrean FIFO semua buy membuat mint sinyal tenggelam.
-// Unverified diterima live sama seperti paper (koreksi user
-// 2026-12-13: live ikut dry run). 0 = tidak di-prefetch.
+// Unverified ditolak paper & live (2026-12-13), jadi cache bersih
+// yang ter-prefetch menentukan kandidat bisa order. 0 = tidak di-prefetch.
 function prefetchPriority(det, trade, now) {
   if (!trade.priceSol) return 0;
   const mc = trade.priceSol * 1e9;
@@ -160,7 +170,7 @@ function processTrade(trade, receivedAt = Date.now()) {
   stats.trades++; stats.lastTradeAt = Date.now();
   live.onTrade(trade);
   const now = Date.now();
-  bundleTracker.onTrade(trade, now); // shadow saja, dedupe signature di dalam
+  bundleTracker.onTrade(trade, now); // ukur bundle detik pertama, dedupe signature di dalam
   for (const t of tiers) {
     for (const ex of t.book.onTrade(trade, now)) {
       append('burst-signals.jsonl', { event: ex.kind === 'variant' ? 'variant_exit' : 'exit', tier: t.name, ...ex });
@@ -169,12 +179,29 @@ function processTrade(trade, receivedAt = Date.now()) {
     }
     const sig = t.det.add(trade, now);
     const pf = prefetchPriority(t.det, trade, now);
-    if (pf > 0) live.prefetch(trade.mint, pf);
+    // Prefetch RugCheck hanya mint yang bisa lolos gate bundle:
+    // bundle <=10%/tidak terukur pasti ditolak, jangan habiskan antrean.
+    if (pf > 0 && evaluateBundleGate(bundleTracker.lookup(trade.mint, now), BUNDLE_MIN_PCT).pass)
+      live.prefetch(trade.mint, pf);
     if (sig) {
+      sig.bundle = bundleTracker.lookup(sig.mint, now);
+      // Syarat utama bundle >10% terukur (2026-12-13): <=10% dan
+      // tidak terukur ditolak di sini, sebelum paper book, order,
+      // dan hitungan sinyal. Cooldown detector 120 dtk tetap
+      // berlaku untuk mint ini (bundle tidak berubah, evaluasi
+      // ulang tidak akan lolos).
+      t.bundleGate.candidates++;
+      const gate = evaluateBundleGate(sig.bundle, BUNDLE_MIN_PCT);
+      if (!gate.pass) {
+        if (sig.bundle?.measured) t.bundleGate.rejectedLe10++;
+        else t.bundleGate.rejectedUnmeasured++;
+        append('burst-signals.jsonl', { event: 'signal_rejected_bundle', tier: t.name, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, mcSol: sig.mcSol, bundle: sig.bundle, reason: gate.reason });
+        continue;
+      }
+      t.bundleGate.accepted++;
       t.signals++;
       if (t.mints.size >= 10000) { t.uniqueBase += t.mints.size; t.mints.clear(); } // cap RAM; uniqueMints aproksimasi sesudah cap
       t.mints.add(sig.mint); t.lastSignalAt = now;
-      sig.bundle = bundleTracker.lookup(sig.mint, now); // label saja, bundle TIDAK ditolak (eliminasi 2026-12-12: >10% +1,21% vs <=10% -2,56%)
       const rec = { event: 'signal', tier: t.name, shadow: !!t.shadow, mint: sig.mint, at: now, entryPriceSol: sig.entryPriceSol, windowSec: sig.windowSec, observedAgeSec: sig.observedAgeSec, mcSol: sig.mcSol, triggerAt: sig.triggerAt, continuation: sig.continuation, triggerMetrics: sig.triggerMetrics, bundle: sig.bundle, features: sig.features, latencyMs: now - receivedAt };
       append('burst-signals.jsonl', rec);
       recentSignals.unshift(rec); recentSignals.length = Math.min(recentSignals.length, 20);
@@ -192,7 +219,7 @@ function report(final = false) {
     fetched: stats.fetched, fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue,
     live: live.state(), bundle: bundleTracker.state(), memory: memoryInfo(),
     tiers: tiers.map(t => ({
-      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
+      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, bundleGate: { ...t.bundleGate, minBundlePct: BUNDLE_MIN_PCT }, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
       signalsPerDayExtrapolated: elapsedSec > 60 ? Math.round(t.signals / elapsedSec * 86400) : null,
       paper: t.book.stats(), variants: t.book.variantStats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, openUnresolved: t.book.open.length,
     })),
@@ -223,7 +250,7 @@ function stateJson() {
     endpoint: stats.endpoint, pumpswapFetch: PUMPSWAP_FETCH, pumpswapLog: PUMPSWAP_LOG, pumpswapDecoded: stats.pumpswapDecoded, pumpswapUnknownPool: stats.pumpswapUnknownPool, poolCacheSize: poolCache.size, queueLength: queue.length, notifications: stats.notifications, trades: stats.trades,
     fetchErrors: stats.fetchErrors, droppedQueue: stats.droppedQueue, lastTradeAt: stats.lastTradeAt,
     tiers: tiers.map(t => ({
-      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
+      name: t.name, shadow: !!t.shadow, cfg: t.cfg, filterStats: t.det.filterStats, bundleGate: { ...t.bundleGate, minBundlePct: BUNDLE_MIN_PCT }, signals: t.signals, uniqueMints: t.uniqueBase + t.mints.size,
       // Ekstrapolasi per hari hanya sesi >=1 jam; sesi pendek angkanya liar.
       signalsPerDay: elapsedSec >= 3600 ? Math.round(t.signals / elapsedSec * 86400) : null,
       paper: t.book.stats(), triggerCompare: t.book.triggerCompareStats(), bundleCompare: t.book.bundleCompareStats(), sizeSol: cfg.burst_size_sol ?? 0.1, open: t.book.open.length,
@@ -407,6 +434,10 @@ function connect() {
 if (DEMO) {
   const mint = 'DemoMint1111111111111111111111111111111111';
   const t0 = Date.now();
+  // Bundle syarat utama: create teramati + buy 15% supply detik
+  // pertama (jendela selesai sebelum sinyal) supaya demo lolos gate.
+  bundleTracker.onCreate({ mint, creator: 'dev', supplyTokens: 1e9 }, t0 - 2000);
+  bundleTracker.onTrade({ mint, owner: 'dev', side: 'buy', sol: 3, tokens: 1.5e8, signature: 'demoBundle' }, t0 - 1500);
   processTrade({ mint, owner: 'seed', side: 'sell', sol: 0.1, tokens: 1e6, priceSol: 1e-7, signature: 'demoSeed' }, t0);
   tiers[0].det.firstSeen.set(mint, t0 - 70000); // umur teramati >=60dtk
   for (let i = 0; i < 6; i++) {
@@ -420,14 +451,15 @@ if (DEMO) {
   const ex = arc.book.done[0]?.exits?.[18] || arc.book.open[0]?.exits?.[18];
   if (!ex || Math.abs(ex.netPct - 7) > 0.01) { console.error('DEMO FAIL exit', ex); process.exit(1); }
   const bc = arc.book.bundleCompareStats();
-  if (bc.buckets.find(b=>b.key==='bundle_tidak_terukur')?.n !== 1 || bc.coverage !== 0) { console.error('DEMO FAIL bundleCompare', bc); process.exit(1); }
+  if (bc.buckets.find(b=>b.key==='bundle_gt10')?.n !== 1 || bc.coverage !== 1
+      || arc.bundleGate.accepted !== 1 || arc.bundleGate.candidates !== 1) { console.error('DEMO FAIL bundleGate', bc, arc.bundleGate); process.exit(1); }
   const tc = arc.book.triggerCompareStats();
   if (tc.buckets.find(b=>b.key==='utama')?.n !== 1 || tc.buckets.find(b=>b.key==='keduanya')?.signals !== 1) { console.error('DEMO FAIL triggerCompare', tc); process.exit(1); }
   console.log('[nixon-burst] DEMO PASS sinyal awal5 + exit18 net +7% (gross +10% - biaya 3%), tier aktif: ' + tiers.map(t=>t.name).join(','));
   process.exit(0);
 }
 
-console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [18, 30, 60]).join('/')} dtk (${(cfg.burst_exits_sec ?? [18, 30, 60])[0]} utama/order, ${(cfg.burst_exits_sec ?? [18, 30, 60]).slice(1).join('/')} pembanding), bundle block-0 label saja TIDAK ditolak, filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (unverified diterima live sama seperti paper), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint stream ${endpoints[0].label}, rpc eksekusi ${redactRpcUrl(live.executor.rpcUrl)}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
+console.log(`[nixon-burst] mulai: burst streaming paper, hanya tier awal5 live-readiness (5dtk, umur>=60dtk, MC 30-300 SOL, momentum<=${cfg.burst_early_tier?.maxMomentumPct ?? 15}%, buyerUnik>=${cfg.burst_early_tier?.minUniqueBuyers ?? 3}), konfirmasi aktivitas berlanjut ${cfg.burst_continuation?.continuationMinTrades ?? 2} trade/${cfg.burst_continuation?.continuationSec ?? 3}dtk anti-stale, exit ${(cfg.burst_exits_sec ?? [18, 30, 60]).join('/')} dtk (${(cfg.burst_exits_sec ?? [18, 30, 60])[0]} utama/order, ${(cfg.burst_exits_sec ?? [18, 30, 60]).slice(1).join('/')} pembanding), bundle block-0 >${BUNDLE_MIN_PCT}% syarat utama (<=${BUNDLE_MIN_PCT}%/tidak terukur ditolak), filter RugCheck pra-hitung/cache prioritas mint dekat sinyal tidak memblokir entry (unverified ditolak paper & live sama), biaya ${costPct}%, size ${cfg.burst_size_sol ?? 0.1} SOL, TP/SL utama tidak ada (time-exit; varian TP/SL shadow tp10/20/30/50), endpoint stream ${endpoints[0].label}, rpc eksekusi ${redactRpcUrl(live.executor.rpcUrl)}, mode ${PUMPSWAP_LOG ? 'pump.fun+PumpSwap decode log (cache pool->mint, tanpa fetch per trade)' : PUMPSWAP_FETCH ? `pump.fun+PumpSwap fetch (antrean maks ${MAX_QUEUE}, in-flight ${MAX_IN_FLIGHT}, basi ${FETCH_STALE_MS}ms)` : 'pump.fun saja decode log (PumpSwap mati, CPU ringan)'}`);
 {
   const r = live.executor.readiness();
   console.log(`[nixon-burst] live-readiness: mode ${r.live ? 'LIVE (user flip)' : 'PAPER (DRY_RUN)'} tier=${live.cfg.tier} size=${live.cfg.sizeSol} SOL exit=${live.cfg.exitSec}dtk route=${r.route} wallet=${r.walletConfigured ? r.walletPublicKey : 'belum dikonfigurasi'} kill=${live.risk.state().killSwitch} filter=holder/dev/bundler-proxy/fee-proxy risk=maksPosisi${live.risk.cfg.maxOpenPositions}/rugiHarian${live.risk.cfg.dailyLossLimitSol}SOL/targetProfitHarian${live.risk.cfg.dailyProfitTargetSol}SOL`);

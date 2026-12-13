@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { parseCreateEvent, base58 } from '../src/burst-event.js';
-import { BundleTracker } from '../src/bundle.js';
+import { BundleTracker, evaluateBundleGate } from '../src/bundle.js';
 import { PaperBook } from '../src/burst.js';
 
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
@@ -53,26 +53,35 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
   ok(c.removed === 3 && tr.byMint.size === 0, 'cleanup keepSec membuang entri lama');
 }
 
-// --- PaperBook: expectancy lolos vs ditolak shadow, order tak berubah ---
+// --- Gate syarat utama: hanya terukur >10% yang lolos ---
 {
-  const b = new PaperBook({ roundTripCostPct: 3, bundleShadow: { maxBundlePct: 10, windowSec: 1, exitSec: 18 } });
+  ok(evaluateBundleGate({ measured: true, bundlePct: 10.001 }).pass, 'bundle >10% lolos gate');
+  ok(!evaluateBundleGate({ measured: true, bundlePct: 10 }).pass, 'bundle tepat 10% ditolak gate');
+  ok(!evaluateBundleGate({ measured: true, bundlePct: 2 }).pass, 'bundle <=10% ditolak gate');
+  const un = evaluateBundleGate({ measured: false, reason: 'create_tidak_teramati' });
+  ok(!un.pass && un.reason.includes('tidak_terukur'), 'bundle tidak terukur ditolak gate');
+  ok(!evaluateBundleGate(null).pass, 'bundle tanpa data ditolak gate');
+}
+
+// --- PaperBook: kelompok bundle untuk laporan gate ---
+{
+  const b = new PaperBook({ roundTripCostPct: 3, bundleGate: { minBundlePct: 10, windowSec: 1, exitSec: 18 } });
   const mk = (mint, bundle, exitPrice) => {
     b.openSignal({ mint, at: 0, entryPriceSol: 1, windowSec: 5, bundle });
     b.onTrade({ mint, priceSol: exitPrice }, 34000);
   };
-  mk('L1', { measured: true, bundlePct: 2 }, 1.10);   // lolos, net +7
-  mk('L2', { measured: true, bundlePct: 10 }, 1.00);  // lolos batas, net -3
-  mk('D1', { measured: true, bundlePct: 25 }, 0.90);  // ditolak+ekstrem, net -13
+  mk('L1', { measured: true, bundlePct: 2 }, 1.10);   // <=10 ditolak gate, net +7
+  mk('L2', { measured: true, bundlePct: 10 }, 1.00);  // batas ditolak gate, net -3
+  mk('D1', { measured: true, bundlePct: 25 }, 0.90);  // >10 lolos+ekstrem, net -13
   mk('U1', { measured: false, reason: 'create_tidak_teramati' }, 1.20); // tak terukur, net +17
   mk('U2', null, 0.80);                               // tanpa label, net -23
   const bc = b.bundleCompareStats();
   const by = k => bc.buckets.find(x => x.key === k);
-  ok(b.open.length + b.done.length === 5, 'semua sinyal tetap dibuka paper (shadow tidak memblokir)');
-  ok(by('lolos_bundle').signals === 2 && by('lolos_bundle').n === 2 && Math.abs(by('lolos_bundle').expectancyNetPct - 2) < 0.01, 'lolos bundle <=10% expectancy');
-  ok(by('ditolak_bundle').signals === 1 && by('ditolak_bundle').expectancyNetPct === -13, 'ditolak bundle >10% expectancy');
-  ok(by('bundle_ekstrem').signals === 1 && by('bundle_ekstrem').avgBundlePct === 25, 'ekstrem >20% subset ditolak');
+  ok(by('bundle_le10').signals === 2 && by('bundle_le10').n === 2 && Math.abs(by('bundle_le10').expectancyNetPct - 2) < 0.01, 'kelompok bundle <=10% (ditolak gate) expectancy');
+  ok(by('bundle_gt10').signals === 1 && by('bundle_gt10').expectancyNetPct === -13, 'kelompok bundle >10% (lolos gate) expectancy');
+  ok(by('bundle_ekstrem').signals === 1 && by('bundle_ekstrem').avgBundlePct === 25, 'ekstrem >20% subset lolos');
   ok(by('bundle_tidak_terukur').signals === 2 && by('bundle_tidak_terukur').n === 2, 'tidak terukur kelompok sendiri');
   ok(bc.exitSec === 18 && bc.measuredSignals === 3 && bc.totalSignals === 5 && bc.coverage === 0.6, 'coverage terukur + exit utama 18 dilaporkan');
-  ok(by('lolos_bundle').avgBundlePct === 6 && by('bundle_tidak_terukur').avgBundlePct === null, 'rata-rata bundle per kelompok');
+  ok(by('bundle_le10').avgBundlePct === 6 && by('bundle_tidak_terukur').avgBundlePct === null, 'rata-rata bundle per kelompok');
 }
 console.log('bundle ' + n + ' check PASS');

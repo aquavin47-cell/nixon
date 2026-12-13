@@ -143,8 +143,8 @@
     "minUniqueBuyers": 3,
     "exitSec": 18
   },
-  "burst_bundle_shadow": {
-    "maxBundlePct": 10,
+  "burst_bundle_gate": {
+    "minBundlePct": 10,
     "windowSec": 1,
     "exitSec": 18,
     "keepSec": 7200,

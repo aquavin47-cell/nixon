@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import { base58 } from './burst-event.js';
 import { dryRunPreview } from './pumpswap.js';
 import { rpcUrlsFromEnv, redactRpcUrl } from './rpc-endpoints.js';
+import { evaluateBundleGate } from './bundle.js';
 
 // MC SOL dari harga stream: supply pump.fun 1 miliar token, sama
 // dengan hitungan mcSol di detector burst (priceSol * 1e9).
@@ -191,7 +192,7 @@ export function summarizeRugCheck(report) {
     insiderPct: insiderPct == null ? null : +insiderPct.toFixed(2),
     insiderClusters: (report.insiderNetworks || []).length,
     // undefined = field tidak ada di report (tidak diketahui ->
-    // unverified, diterima paper & live berlabel), null = authority
+    // unverified, DITOLAK paper & live), null = authority
     // memang renounced. Authority AKTIF tetap hard-reject.
     mintAuthority: report.mintAuthority,
     freezeAuthority: report.freezeAuthority,
@@ -203,8 +204,8 @@ export function summarizeRugCheck(report) {
 export async function fetchRugCheck(mint, fetchFn = fetch, timeoutMs = 4000) {
   // Latensi RugCheck publik terukur 0,9-1,6 dtk (2026-12-13): timeout
   // lama 1,5 dtk membuat banyak prefetch gagal -> null -> kandidat
-  // unverified (dulu live ditolak; sejak koreksi user 2026-12-13
-  // diterima sama seperti paper). Prefetch di latar, timeout longgar aman;
+  // unverified dan ditolak (keputusan user 2026-12-13: tolak
+  // unverified, saring semua sampah). Prefetch di latar, timeout longgar aman;
   // timer unref supaya tidak menahan proses/test.
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs); timer.unref?.();
@@ -240,10 +241,10 @@ export function evaluateFilters(enrich, stream = {}, cfg = {}) {
     else if (enrich.rugged) reasons.push('rugged');
     if (!enrich.creator) unverified.push('creator_belum_terindeks');
     // Holders token fresh sering belum terindeks RugCheck (0/rendah):
-    // dilonggarkan dari hard-reject >=100 menjadi unverified di bawah
-    // minHolders (default 30). Unverified jalan berlabel di paper
-    // DAN live sama persis (koreksi user 2026-12-13: live ikut dry
-    // run, bukan sebaliknya); hanya reasons (hard) yang menolak.
+    // di bawah minHolders (default 30) = unverified. Keputusan user
+    // 2026-12-13: unverified DITOLAK di paper DAN live sama persis
+    // (saring semua sampah dan buang) — pass hanya bila data lengkap
+    // bersih DAN tidak ada hard reason.
     // Top10/largest hanya dinilai bila holders cukup terindeks,
     // kalau tidak angkanya tidak mewakili distribusi sebenarnya.
     const holdersIndexed = enrich.totalHolders >= f.minHolders;
@@ -273,7 +274,7 @@ export function evaluateFilters(enrich, stream = {}, cfg = {}) {
     reasons.push(`top3_buyer_share_${stream.top3BuyerShare}>${f.maxTop3BuyerShare}`);
   if (!Number.isFinite(feeMcRatio)) unverified.push('fee_proxy');
   else if (feeMcRatio < f.minFeeMcRatio) reasons.push(`fee_mc_ratio_${feeMcRatio.toFixed(4)}<${f.minFeeMcRatio}`);
-  return { pass: reasons.length === 0, unverified, reasons, metrics };
+  return { pass: reasons.length === 0 && unverified.length === 0, unverified, reasons, metrics };
 }
 
 // ---- Risk guard + kill switch ----
@@ -732,7 +733,7 @@ export function filterReasonKey(reason) {
 }
 const COMPARE_LABELS = {
   semua_kandidat: 'Semua kandidat', lolos_filter: 'Lolos filter',
-  lolos_bersih: 'Lolos bersih', lolos_unverified: 'Lolos unverified',
+  lolos_bersih: 'Lolos bersih', ditolak_unverified: 'Ditolak unverified',
   ditolak_filter: 'Ditolak filter', order_dibuka: 'Order dibuka',
   lolos_tidak_order: 'Lolos, tidak order (risk/error)',
 };
@@ -767,9 +768,12 @@ export class FilterComparison {
     const keys = [['semua_kandidat']];
     if (c.pass) {
       keys.push(['lolos_filter']);
-      keys.push([c.unverified.length ? 'lolos_unverified' : 'lolos_bersih']);
+      keys.push(['lolos_bersih']);
       keys.push([c.ordered ? 'order_dibuka' : 'lolos_tidak_order']);
-    } else keys.push(['ditolak_filter']);
+    } else {
+      keys.push(['ditolak_filter']);
+      if (c.unverified.length) keys.push(['ditolak_unverified']);
+    }
     for (const r of new Set(c.reasons.map(filterReasonKey)))
       keys.push([`alasan:${r}`, `Ditolak: ${r}`]);
     for (const u of new Set(c.unverified.map(filterReasonKey)))
@@ -818,7 +822,7 @@ export class FilterComparison {
   }
   state() {
     const order = ['semua_kandidat', 'lolos_filter', 'lolos_bersih',
-      'lolos_unverified', 'ditolak_filter', 'order_dibuka', 'lolos_tidak_order'];
+      'ditolak_filter', 'ditolak_unverified', 'order_dibuka', 'lolos_tidak_order'];
     const rank = k => { const i = order.indexOf(k); return i < 0 ? 99 : i; };
     const buckets = [...this.buckets.values()]
       .sort((a, b) => rank(a.key) - rank(b.key) || b.n - a.n)
@@ -841,16 +845,18 @@ export class FilterComparison {
 
 // ---- Mesin kandidat: sinyal tier terpilih -> filter -> risk -> order
 // -> exit mekanis. Di paper semua dicatat sebagai order simulasi;
-// filter hard-reject = tidak order di kedua mode; unverified =
-// diterima paper DAN live sama persis (koreksi user 2026-12-13).
+// filter hard-reject DAN unverified = tidak order di kedua mode
+// (keputusan user 2026-12-13: tolak unverified, saring sampah).
 export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
       tier: 'awal5', sizeSol: 0.1, exitSec: 18, tpPct: null, slPct: null,
-      // Versi tes eliminasi 2026-12-12: filter RugCheck pra-hitung/
-      // cache, TIDAK memblokir entry (gap harga sinyal->keputusan
-      // -2,68pp sesi 4,71 jam). Cache miss = unverified jalan
-      // berlabel di paper dan live sama (live ikut dry run).
+      // Filter RugCheck pra-hitung/cache, TIDAK memblokir entry
+      // menunggu fetch (gap harga sinyal->keputusan -2,68pp sesi
+      // 4,71 jam): keputusan sinkron dari cache pada harga sinyal.
+      // Cache miss / data belum terindeks = unverified DITOLAK
+      // paper dan live sama (2026-12-13), jadi prefetch yang
+      // menentukan berapa kandidat bisa lolos bersih.
       filterNonBlocking: true, prefetchMaxInFlight: 6, prefetchMaxQueue: 300,
       // TTL cache dibedakan: lengkap 60dtk, belum terindeks 8dtk,
       // gagal/null 5dtk (dulu semua 60dtk: satu timeout mengunci mint
@@ -907,7 +913,7 @@ export class LiveEngine {
     this.prefetchPausedUntil = 0; this._enrichInFlight = new Map();
     this.stats = { execTiming: { buy: { n: 0, buildMs: 0, sendMs: 0, confirmMs: 0, totalMs: 0 },
         sell: { n: 0, balanceMs: 0, buildMs: 0, sendMs: 0, confirmMs: 0, totalMs: 0 } },
-      candidates: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0, sellZeroBalance: 0, sellExhausted: 0, buyExpired: 0, paperUnverifiedOrders: 0, paperCleanOrders: 0, unverifiedOrders: 0, cleanOrders: 0 };
+      candidates: 0, bundleReject: 0, filterPass: 0, filterReject: 0, unverified: 0, riskReject: 0, orders: 0, exits: 0, errors: 0, filterCacheHit: 0, filterCacheMiss: 0, prefetchStarted: 0, prefetchDone: 0, prefetchDropped: 0, prefetchFailed: 0, prefetchRateLimited: 0, prefetchEvicted: 0, sellFailures: 0, sellRetries: 0, sellZeroBalance: 0, sellExhausted: 0, buyExpired: 0, paperUnverifiedOrders: 0, paperCleanOrders: 0, unverifiedOrders: 0, cleanOrders: 0 };
     this.recent = [];
     // Shadow perbandingan filter: hasil paper tiap kandidat (lolos &
     // ditolak) dari harga keputusan; agregat saja di RAM, detail ke log.
@@ -1220,8 +1226,8 @@ export class LiveEngine {
   }
   // Nilai cache segar saja, sinkron: keputusan entry tidak menunggu
   // jaringan. Miss memicu prefetch prioritas sinyal untuk berikutnya.
-  // Cache kedaluwarsa TIDAK dilayani (kandidat jadi unverified,
-  // diterima paper & live berlabel, prefetch dipicu); cache
+  // Cache kedaluwarsa TIDAK dilayani (kandidat jadi unverified
+  // dan ditolak, prefetch dipicu untuk berikutnya); cache
   // lengkap yang menua dilayani sambil refresh di latar.
   _enrichCached(mint) {
     const c = this.enrichCache.get(mint);
@@ -1250,6 +1256,19 @@ export class LiveEngine {
   }
   async onSignal(tierName, sig) {
     if (tierName !== this.cfg.tier) return null;
+    // Pertahanan kedua gate bundle syarat utama (gate pertama di
+    // index.js sebelum sinyal diterbitkan): bila cfg.minBundlePct
+    // diset (produksi: 10), order paper/live hanya untuk bundle
+    // terukur > ambang; <= ambang / tidak terukur ditolak di sini
+    // juga supaya jalur order tidak bisa melewati gate sinyal.
+    if (this.cfg.minBundlePct != null) {
+      const gate = evaluateBundleGate(sig.bundle, this.cfg.minBundlePct);
+      if (!gate.pass) {
+        this.stats.bundleReject++;
+        return this._rec('bundle_reject', { tier: tierName, mint: sig.mint,
+          bundle: sig.bundle ?? null, reason: gate.reason });
+      }
+    }
     this.stats.candidates++;
     const t0 = Date.now();
     // Non-blocking (default versi tes): pakai cache pra-hitung saja,
@@ -1262,19 +1281,17 @@ export class LiveEngine {
     const compare = this.filterCompare.start({ mint: sig.mint, at: sig.at || Date.now(),
       entryPriceSol: base.entryPriceSol, pass: verdict.pass,
       reasons: verdict.reasons, unverified: verdict.unverified });
+    if (verdict.unverified.length) this.stats.unverified++;
     if (!verdict.pass) {
+      // Hard reason ATAU unverified (cache miss / RugCheck belum
+      // terindeks / field hilang): ditolak, tidak order, paper dan
+      // live sama. Kandidat tetap dinilai shadow filterCompare
+      // supaya biaya penolakan ini terukur, bukan dibuang diam-diam
+      // dari statistik.
       this.stats.filterReject++;
-      return this._rec('filter_reject', base);
-    }
-    if (verdict.unverified.length) {
-      // Koreksi user 2026-12-13: live ikut dry run. Unverified
-      // (cache miss / RugCheck belum terindeks) DITERIMA di live
-      // sama seperti paper, berlabel di filter.unverified log
-      // order_open + stats; bukan ditolak fail-closed. Yang tetap
-      // menolak di kedua mode hanya hard reasons di atas
-      // (rugged/dev/top10/largest/insider/authority aktif/score/
-      // top3/fee) dan risk/kill/balance gate di bawah.
-      this.stats.unverified++;
+      return this._rec('filter_reject', { ...base,
+        reasons: [...verdict.reasons,
+          ...verdict.unverified.map(u => `unverified_${u}`)] });
     }
     this.stats.filterPass++;
     if (this.executor.mode.live && (this._stateHalt || this._persistOk === false || !this.executor.wallet())) {
