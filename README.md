@@ -1,58 +1,65 @@
-# nixon — versi tes eliminasi (paper)
+# nixon — play ala choomr (paper)
 
-Bot burst streaming pump.fun, **paper default, live dormant**.
-Versi ini menggantikan semua play/data lama di repo (2026-12-12):
-modul lama dikosongkan jadi stub karena snapshot push tidak bisa
-menghapus file. Yang tersisa hanya versi tes ini.
+Bot burst streaming token lama PumpSwap, **paper dipaksa di kode**
+(live dimatikan untuk play ini sampai validasi lintas jam lolos;
+`DRY_RUN=false` di .env tidak menghidupkan live).
+Keputusan user 2026-12-13: "build samakan" choomr, hemat RPC.
+Play fresh awal5/bundle gate sebelumnya digantikan total; angka
+sesi lama (+2,42% malam, -0,25% pagi exit 18) tidak sebanding.
 
-## Aturan tes (eliminasi data sesi 2026-12-12, 4,71 jam, n=1.048)
-- Trigger awal5: jendela 5 detik ≥3 trade, net buy ≥1,5 SOL,
-  buy share ≥0,8, momentum ≤15%, **buyer unik ≥3** (syarat utama;
-  data: +1,08% n=914 vs <3 −3,00% n=133), umur teramati ≥60 detik,
-  MC 30–300 SOL, konfirmasi aktivitas berlanjut 2 trade/3 detik.
-- **Exit utama/order 18 detik** (keputusan user 2026-12-13;
-  sebelumnya exit 20 detik dari data sesi eliminasi: +1,04% vs
-  33s +0,56%, 60s −0,15%). Exit **30/60** hanya pembanding paper.
-  Tabel trigger/bundle/filter dinilai pada exit utama 18 detik dan
-  mengikuti filter terbaru (unverified ditolak paper & live sama).
-- **Bundle block-0 >10% syarat utama** (keputusan user
-  2026-12-13): sinyal hanya diterbitkan bila bundle detik pertama
-  terukur >10% supply; ≤10% dan tidak terukur (create tidak
-  teramati) ditolak sebelum paper book/order, terhitung di kartu
-  tier Mini App (`bundleGate`) + log `signal_rejected_bundle`.
-  Dasar: sesi 6,51 jam exit 18 n=1.244 expectancy −0,25%, bundle
-  >10% +0,42% n=715 vs ≤10% −2,34% n=139, tidak terukur −0,73%
-  n=390; arah sama sesi eliminasi (>10% +1,21% vs ≤10% −2,56%).
-  Populasi sinyal berubah — sesi sesudah gate tidak sebanding
-  langsung, dan frekuensi sinyal/order akan turun tajam (token
-  lama yang create-nya sebelum sesi tidak pernah lolos).
-- **Filter RugCheck pra-hitung/cache, tidak memblokir entry**:
-  mint dekat sinyal (umur teramati ≥30 dtk + aktivitas burst, band
-  MC 30–300 SOL; pending konfirmasi prioritas tertinggi) di-prefetch
-  di latar — antrean prioritas 300, konkurensi 6, timeout 4 dtk
-  (latensi RugCheck terukur 0,9–1,6 dtk), TTL cache lengkap 60 dtk
-  + refresh-ahead 40 dtk, belum terindeks 8 dtk, gagal 5 dtk,
-  jeda 15 dtk bila 429. Keputusan entry sinkron dari cache pada
-  harga sinyal. **Unverified ditolak** (keputusan user
-  2026-12-13: "tolak unverified, saring semua sampah dan
-  buang", membalik koreksi sebelumnya yang menerima unverified):
-  cache miss / RugCheck belum terindeks / field hilang = tidak
-  order di paper DAN live sama persis, sama seperti hard-reject
-  filter (rugged/dev/top10/largest/insider/authority aktif/
-  score/top3/fee) dan risk/kill/balance gate. `pass` filter
-  hanya bila data lengkap bersih. Kandidat tertolak tetap dinilai
-  shadow filterCompare (bucket `ditolak_unverified`) supaya
-  biaya saringan terukur. Konsekuensi jujur: frekuensi order
-  turun mengikuti cakupan cache bersih prefetch; token fresh
-  yang belum terindeks RugCheck tidak akan dibeli walau sinyal
-  burst-nya lolos.
-- Paper size 0,1 SOL, biaya model 3% pulang-pergi, maks 3 posisi,
-  maks 50 trade/hari, batas rugi harian 0,2 SOL, target profit
-  harian +1 SOL, cooldown sesudah 5 rugi beruntun, kill switch.
-- Estimasi kombinasi dari agregat sesi itu ±+1,55%/trade level
-  sinyal — **belum validasi, bukan janji profit**. Validasi tetap:
-  expectancy bersih stabil >+1%, tiga sesi beda jam, ±500 sinyal,
-  jalur order tidak negatif.
+## Aturan choomr60
+- Universe: PumpSwap saja (sudah migrasi), MC 15-150 SOL (jauh di
+  bawah MC migrasi, jadi token yang sudah turun/berumur, bukan
+  fresh launch; choomr entry MC median ~$11,7K, umur median ~31 jam).
+  Pool yang baru migrasi teramati sesi ini dikecualikan 6 jam.
+- Trigger ledakan aktivitas 60 detik: >=10 trade, buyer unik >=4,
+  buy share >=0,6, net buy >=1 SOL, momentum jendela <=35%
+  (tidak kejar spike), konfirmasi 1 buy berlanjut dalam 3 detik.
+  Dasar: trigger choomr adalah aktivitas, bukan momentum harga
+  (31% buy saat harga 15m turun tetap +4,0%); ambang aktivitas
+  dari uji prinsip 60dtk (tc>=10, buyer unik>=4, buy share>=0,60)
+  yang hasilnya sendiri belum terbukti profit (uji n=5: -2,88%).
+- **Exit mekanis 60 detik** utama/order (choomr hold 60-62 dtk,
+  88% exit), 30/90 hanya pembanding paper. Tanpa TP/SL.
+- Cooldown 600 detik per pool. Size paper 0,1 SOL, biaya model
+  3% pulang-pergi, maks 3 posisi (efektif 2 oleh exposure vs
+  batas rugi), maks 50 trade/hari, batas rugi harian 0,2 SOL,
+  target profit +1 SOL, cooldown 5 rugi beruntun, kill switch.
+- Filter order: RugCheck hanya untuk kandidat burst (prefetch
+  saat burst mendekati ambang), unverified ditolak, hard-reject
+  rugged/dev/top10/largest/insider/authority/score/top3/fee
+  tetap menolak. Sinyal paper book tetap diukur walau order
+  ditolak filter (filterCompare exit 60).
+- Conviction label kuat/biasa dicatat per sinyal (kuat: >=15
+  trade, >=6 buyer unik, net >=3 SOL/60dtk) meniru sinyal sizing
+  choomr, belum mengubah size.
+
+## Hemat RPC (syarat user)
+Stream PumpSwap terukur smoke lokal 2026-12-13: 6.111 notifikasi
+/19 MB dalam 20 detik. Lewat Helius logsSubscribe (20 kredit/MB)
+itu ±65 ribu kredit/jam, 1 juta kredit free habis ±15 jam.
+Karena itu:
+1. Stream utama RPC publik gratis, Helius hanya failover bila
+   publik diam; `CHOOMR_STREAM_HELIUS=1` memaksa Helius (boros).
+2. Subscribe hanya program PumpSwap (pump.fun mati total),
+   commitment confirmed (processed duplikat ~2x).
+3. Trade didekode dari log, tanpa getTransaction per trade.
+4. Track per-pool; mint hanya di-resolve batch
+   getMultipleAccounts saat pool jadi kandidat burst, RugCheck
+   hanya kandidat yang sama.
+5. Byte WS + estimasi kredit Helius tampil di Mini App/report.
+Risiko jujur: RPC publik bisa throttle/drop notifikasi sehingga
+burst terlewat; itu harga hemat kredit dan harus terlihat dari
+notifikasi/detik + sinyal yang tertangkap, bukan diasumsikan sama
+dengan feed Helius choomr.
+
+## Validasi
+Choomr +2,61%/trade (7.946 trade/47 hari, 1 hari negatif) adalah
+hasil wallet dia dengan precision entry dia, bukan janji bot ini.
+Replikasi polling/candle sebelumnya 0 s.d. +2%/trade. Lolos
+validasi paper: expectancy exit 60 >+1% sesudah biaya 3%, jalur
+order positif, stale <20%, bertahan tiga sesi beda jam dan tanpa
+3 trade terbaik. Di bawah itu tetap paper.
 
 ## Jalan
 ```
@@ -60,22 +67,11 @@ npm test
 npm run smoke
 pm2 restart nixon --update-env
 ```
-Mini App port 8788, angka utama sederhana: saldo, PnL hari ini,
-trade hari ini. Mode paper saldo = saldo paper order; mode LIVE
-saldo = saldo SOL wallet on-chain (getBalance RPC, sinkron ±10 dtk
-+ sesudah order, badge LIVE). Detail performa (expectancy/PnL
-sinyal, tabel trigger/bundle/filter exit 18) tetap di lipatan.
-Stream logsSubscribe pump.fun decode log (tanpa fetch per trade);
-PumpSwap decode log opsional default mati (`BURST_PUMPSWAP_LOG=1`).
-RPC satu sumber untuk stream + eksekusi + claim rent
-(`src/rpc-endpoints.js`): `SOLANA_RPC_URL` (URL Helius lengkap dari
-dashboard, https atau wss) > `SOLANA_RPC_URLS` > `HELIUS_API_KEY` >
-publik/PublicNode failover. Log startup/connect menampilkan endpoint
-terredaksi (`helius (https://mainnet.helius-rpc.com/?api-key=***)`);
-key tidak pernah dilog. Fix 2026-12-13: stream sebelumnya hanya
-membaca `HELIUS_API_KEY` sehingga `SOLANA_RPC_URL` di .env tidak
-dipakai stream dan log tetap "endpoint publik".
+Mini App port 8788: saldo paper, PnL sejak restart, trade sejak
+restart; detail expectancy exit 30/60/90, trigger, filter, dan
+hemat RPC di lipatan.
 
+## Riwayat jalur live (dormant, tidak aktif di play ini)
 ## Live (dormant, hanya user yang flip)
 Paper adalah default mutlak. Live hanya bila user sendiri mengeset
 di .env VPS: `DRY_RUN=false` DAN `LIVE_CONFIRM=SAYA_PAHAM_RISIKO_LIVE`

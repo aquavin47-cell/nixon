@@ -739,7 +739,7 @@ const COMPARE_LABELS = {
 };
 export class FilterComparison {
   constructor(cfg = {}, onClose = () => {}) {
-    this.cfg = { exitSec: 18, sizeSol: 0.1, roundTripCostPct: 3,
+    this.cfg = { exitSec: 60, sizeSol: 0.1, roundTripCostPct: 3,
       maxPending: 500, exitGraceSec: 10, stalePriceAgeSec: 10, ...cfg };
     this.onClose = onClose;
     this.pending = new Map(); // id -> kandidat shadow (kecil, terbatas)
@@ -850,7 +850,7 @@ export class FilterComparison {
 export class LiveEngine {
   constructor({ cfg = {}, env = process.env, log = () => {}, fetchFn = fetch, killFile = null, enrichmentEnabled = true } = {}) {
     this.cfg = {
-      tier: 'awal5', sizeSol: 0.1, exitSec: 18, tpPct: null, slPct: null,
+      tier: 'choomr60', sizeSol: 0.1, exitSec: 60, tpPct: null, slPct: null,
       // Filter RugCheck pra-hitung/cache, TIDAK memblokir entry
       // menunggu fetch (gap harga sinyal->keputusan -2,68pp sesi
       // 4,71 jam): keputusan sinkron dari cache pada harga sinyal.
@@ -1274,7 +1274,8 @@ export class LiveEngine {
     // Non-blocking (default versi tes): pakai cache pra-hitung saja,
     // entry pada harga sinyal. Mode lama hanya bila config mematikan.
     const enrich = this.cfg.filterNonBlocking ? this._enrichCached(sig.mint) : await this._enrich(sig.mint);
-    const verdict = evaluateFilters(enrich, this._streamStats(sig.mint, sig.mcSol), this.cfg.filters);
+    const streamStats = this._streamStats(sig.pool || sig.mint, sig.mcSol);
+    const verdict = evaluateFilters(enrich, streamStats.cumVolumeSol == null && sig.pool ? this._streamStats(sig.mint, sig.mcSol) : streamStats, this.cfg.filters);
     const base = { tier: tierName, mint: sig.mint, decisionDelayMs: Date.now() - t0,
       filterNonBlocking: !!this.cfg.filterNonBlocking,
       filter: verdict, entryPriceSol: sig.entryPriceSol || this.stream.get(sig.mint)?.lastPriceSol };

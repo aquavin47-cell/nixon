@@ -1,67 +1,18 @@
 {
   "burst_exits_sec": [
-    18,
     30,
-    60
+    60,
+    90
   ],
-  "burst_fetch_stale_ms": 2000,
-  "burst_max_in_flight": 4,
-  "burst_max_queue": 100,
-  "burst_pumpswap_fetch": false,
   "burst_report_sec": 600,
   "burst_round_trip_cost_pct": 3,
-  "burst_signal_cooldown_sec": 120,
+  "burst_signal_cooldown_sec": 600,
   "burst_size_sol": 0.1,
   "miniapp_port": 8788,
-  "burst_tpsl_variants": [
-    {
-      "name": "tp10_sl10",
-      "tpPct": 10,
-      "slPct": -10,
-      "maxHoldSec": 60
-    },
-    {
-      "name": "tp20_sl10",
-      "tpPct": 20,
-      "slPct": -10,
-      "maxHoldSec": 60
-    },
-    {
-      "name": "tp30_sl15",
-      "tpPct": 30,
-      "slPct": -15,
-      "maxHoldSec": 60
-    },
-    {
-      "name": "tp20_sl20",
-      "tpPct": 20,
-      "slPct": -20,
-      "maxHoldSec": 60
-    },
-    {
-      "name": "tp50_sl20",
-      "tpPct": 50,
-      "slPct": -20,
-      "maxHoldSec": 60
-    }
-  ],
-  "burst_early_tier": {
-    "name": "awal5",
-    "shadow": false,
-    "windowSec": 5,
-    "minTrades": 3,
-    "minNetBuySol": 1.5,
-    "minBuyShare": 0.8,
-    "minObservedAgeSec": 60,
-    "minMcSol": 30,
-    "maxMcSol": 300,
-    "maxMomentumPct": 15,
-    "minUniqueBuyers": 3
-  },
   "burst_live": {
-    "tier": "awal5",
+    "tier": "choomr60",
     "sizeSol": 0.1,
-    "exitSec": 18,
+    "exitSec": 60,
     "tpPct": null,
     "slPct": null,
     "roundTripCostPct": 3,
@@ -101,8 +52,8 @@
       "parallelSend": true
     },
     "filterNonBlocking": true,
-    "prefetchMaxInFlight": 6,
-    "prefetchMaxQueue": 300,
+    "prefetchMaxInFlight": 3,
+    "prefetchMaxQueue": 50,
     "enrichIncompleteCacheSec": 8,
     "enrichFailCacheSec": 5,
     "enrichRefreshAfterSec": 20,
@@ -126,29 +77,51 @@
   },
   "burst_continuation": {
     "continuationSec": 3,
-    "continuationMinTrades": 2,
+    "continuationMinTrades": 1,
     "continuationMinBuys": 1,
     "continuationMinNetBuySol": 0
   },
   "burst_memory": {
-    "mintIdleSec": 180,
+    "mintIdleSec": 900,
     "maxTrackedMints": 4000,
-    "firstSeenKeepSec": 1800,
+    "firstSeenKeepSec": 21600,
     "maxDone": 2000,
     "curveMaxPoints": 300,
     "cleanupSec": 30
   },
   "burst_trigger_shadow": {
-    "maxMomentumPct": 15,
-    "minUniqueBuyers": 3,
-    "exitSec": 18
+    "maxMomentumPct": 35,
+    "minUniqueBuyers": 4,
+    "exitSec": 60
   },
-  "burst_bundle_gate": {
-    "minBundlePct": 10,
-    "windowSec": 1,
-    "exitSec": 18,
-    "keepSec": 7200,
-    "maxTracked": 10000
+  "burst_pumpswap_log_decode": true,
+  "burst_choomr_tier": {
+    "name": "choomr60",
+    "windowSec": 60,
+    "windowsSec": [
+      30,
+      60
+    ],
+    "minTrades": 10,
+    "minNetBuySol": 1.0,
+    "minBuyShare": 0.6,
+    "minObservedAgeSec": 0,
+    "minMcSol": 15,
+    "maxMcSol": 150,
+    "maxMomentumPct": 35,
+    "minUniqueBuyers": 4,
+    "freshPoolExcludeSec": 21600
   },
-  "burst_pumpswap_log_decode": false
+  "burst_rpc_hemat": {
+    "commitment": "confirmed",
+    "subscribePrograms": [
+      "pumpswap"
+    ],
+    "resolveMintOnlyCandidate": true,
+    "nearCandidateMinTrades60": 5,
+    "nearCandidateMinNetBuySol": 0.5,
+    "poolResolveBatchMs": 300,
+    "poolResolveMaxQueue": 100,
+    "streamPreferPublic": true
+  }
 }

@@ -1,5 +1,5 @@
 {
-  "description": "nixon versi tes eliminasi: burst awal5 buyer unik>=3, exit 18/30/60, bundle block-0 >10% syarat utama, tidak terukur ditolak, unverified ditolak, filter cache non-blocking (paper default, DRY_RUN).",
+  "description": "nixon ala choomr: token lama PumpSwap MC 15-150 SOL, burst aktivitas 60dtk, exit mekanis 60dtk, paper dipaksa, hemat RPC (PumpSwap saja, confirmed, resolve mint kandidat saja).",
   "engines": {
     "node": ">=22"
   },
@@ -9,7 +9,7 @@
     "demo": "node src/index.js --demo",
     "smoke": "node src/index.js --smoke",
     "start": "node src/index.js --nixon",
-    "test": "node test/burst.test.js && node test/bundle.test.js && node test/rpc-endpoints.test.js && node test/live.test.js && node test/rent.test.js && node test/pumpswap.test.js && node test/miniapp.test.js && node test/miniapp-state.test.js && node src/index.js --demo",
+    "test": "node test/burst.test.js && node test/choomr.test.js && node test/bundle.test.js && node test/rpc-endpoints.test.js && node test/live.test.js && node test/rent.test.js && node test/pumpswap.test.js && node test/miniapp.test.js && node test/miniapp-state.test.js && node src/index.js --demo",
     "reclaim-rent": "node scripts/reclaim-rent.js"
   },
   "type": "module",

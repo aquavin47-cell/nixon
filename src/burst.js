@@ -141,7 +141,7 @@ export class BurstDetector {
       const momentumVal = Number.isFinite(momentumPct) ? momentumPct : null;
       // Cek ulang band MC + metrik inti burst saat konfirmasi:
       // harga bisa anjlok/tembus band dalam 3 dtk continuation.
-      const confirmMcSol = t.priceSol ? t.priceSol * 1e9 : null;
+      const confirmMcSol = t.mcSol ?? (t.priceSol ? t.priceSol * 1e9 : null);
       const recheckFail = (this.cfg.minMcSol != null && (confirmMcSol == null || confirmMcSol < this.cfg.minMcSol))
         || (this.cfg.maxMcSol != null && (confirmMcSol == null || confirmMcSol > this.cfg.maxMcSol))
         || confirmWindow.trades < this.cfg.minTrades
@@ -173,7 +173,7 @@ export class BurstDetector {
       this.lastSignal.set(t.mint, now); // cooldown hanya sinyal diterima
       this.filterStats.pendingContinuation = this.pending.size;
       this.filterStats.accepted++;
-      const mcSol = t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : cand.mcSol;
+      const mcSol = t.mcSol != null ? +t.mcSol.toFixed(2) : (t.priceSol ? +(t.priceSol * 1e9).toFixed(2) : cand.mcSol);
       return {
         mint: t.mint, at: now, triggerAt: cand.triggerAt,
         entryPriceSol: t.priceSol || cand.entryPriceSol, trigger: cand.trigger,
@@ -204,7 +204,7 @@ export class BurstDetector {
     // MC SOL = harga x suplai pump.fun 1 miliar token.
     const observedAgeSecRaw = this.firstSeen.has(t.mint) ? (now - this.firstSeen.get(t.mint)) / 1000 : 0;
     const observedAgeSec = +observedAgeSecRaw.toFixed(1);
-    const mcSolRaw = t.priceSol ? t.priceSol * 1e9 : null;
+    const mcSolRaw = t.mcSol ?? (t.priceSol ? t.priceSol * 1e9 : null); // mcSol dari supply event PumpSwap bila ada
     const mcSol = mcSolRaw == null ? null : +mcSolRaw.toFixed(2);
     if (this.cfg.minObservedAgeSec != null || this.cfg.minMcSol != null || this.cfg.maxMcSol != null) {
       // Hitung kandidat tertolak maks 1x/15dtk/mint supaya angka
@@ -397,7 +397,7 @@ export class PaperBook {
   triggerCompareStats() {
     const cfg = this.cfg.triggerShadow || {};
     const labels = {
-      utama: `Utama awal5 (momentum ≤${cfg.maxMomentumPct ?? 15}% + buyer unik ≥${cfg.minUniqueBuyers ?? 3})`,
+      utama: `Utama (momentum ≤${cfg.maxMomentumPct ?? 15}% + buyer unik ≥${cfg.minUniqueBuyers ?? 3})`,
       momentum_belum_ekstrem: `Momentum ≤${cfg.maxMomentumPct ?? 15}% (utama)`,
       spike_ditolak: `Spike >${cfg.maxMomentumPct ?? 15}% (tertolak utama)`,
       buyer_unik_cukup: `Buyer unik ≥${cfg.minUniqueBuyers ?? 3} (utama)`,
